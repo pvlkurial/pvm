@@ -1,38 +1,52 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
-	"strings"
 
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
+// AuthMiddleware authenticates a website session. Plugin tokens are refused:
+// they only authorize the plugin routes, behind PluginAuthMiddleware.
 func AuthMiddleware(authService *services.AuthService) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		authHeader := ctx.GetHeader("Authorization")
-		if authHeader == "" {
+		tokenString := bearerToken(ctx)
+		if tokenString == "" {
 			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "No authorization header"})
 			ctx.Abort()
 			return
 		}
 
-		tokenString := strings.Replace(authHeader, "Bearer ", "", 1)
-
-		user, err := authService.ValidateJWT(tokenString)
+		claimed, err := authService.ValidateJWT(tokenString)
 		if err != nil {
 			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
 			ctx.Abort()
 			return
 		}
+		if claimed.Role == models.RolePlugin {
+			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "Plugin tokens cannot be used here"})
+			ctx.Abort()
+			return
+		}
 
 		// The token carries the role it was issued with, which goes stale as soon as
-		// a superadmin changes it. Prefer the persisted user so promotions and
+		// a superadmin changes it. Use the persisted user so promotions and
 		// demotions apply on the very next request.
-		if current, err := authService.GetUserByID(user.ID); err == nil {
-			user = current
+		user, err := authService.GetUserByID(claimed.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "Unknown user"})
+			ctx.Abort()
+			return
+		}
+		if err != nil {
+			ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load user"})
+			ctx.Abort()
+			return
 		}
 
 		ctx.Set("user", user)

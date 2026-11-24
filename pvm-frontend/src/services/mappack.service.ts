@@ -6,6 +6,7 @@ import {
   LeaderboardEntry,
 } from "@/types/mappack.types";
 import { API_BASE } from "@/constants/miscellaneous";
+import { authenticatedRequest } from "./api";
 
 export interface CreateMappackPayload {
   id: string;
@@ -44,16 +45,18 @@ export const mappackService = {
   },
 
   createMappack: async (mappack: CreateMappackPayload): Promise<void> => {
-    await axios.post(`${API_BASE}/mappacks`, mappack);
+    await authenticatedRequest("/mappacks", "POST", mappack);
   },
 
   createTimeGoal: async (
     mappackId: string,
     timeGoal: { name: string; difficulty: number },
   ): Promise<void> => {
-    await axios.post(`${API_BASE}/mappacks/${mappackId}/timegoals`, {
-      ...timeGoal,
-      mappack_id: mappackId,
+    // The backend field is "multiplier"; "difficulty" was silently dropped,
+    // leaving every new goal worth 0 points.
+    await authenticatedRequest(`/mappacks/${mappackId}/timegoals`, "POST", {
+      name: timeGoal.name,
+      multiplier: timeGoal.difficulty,
     });
   },
 

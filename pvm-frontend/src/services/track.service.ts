@@ -1,5 +1,5 @@
 import { Track } from "@/types/mappack.types";
-import { authenticatedFetch } from "./api";
+import { authenticatedFetch, authenticatedRequest } from "./api";
 import axios from "axios";
 import { API_BASE } from "@/constants/miscellaneous";
 
@@ -25,9 +25,7 @@ export const trackService = {
     trackId,
     tmxId,
   }: AddTrackToMappackParams): Promise<void> => {
-    await axios.post(`${API_BASE}/mappacks/${mappackId}/tracks/${trackId}`, {
-      tmxId,
-    });
+    await authenticatedRequest(`/mappacks/${mappackId}/tracks/${trackId}`, "POST", { tmxId });
   },
 
   addTimeGoals: async (
@@ -37,8 +35,9 @@ export const trackService = {
   ): Promise<void> => {
     if (timeGoals.length === 0) return;
 
-    await axios.patch(
-      `${API_BASE}/mappacks/${mappackId}/tracks/${trackId}/timegoals`,
+    await authenticatedRequest(
+      `/mappacks/${mappackId}/tracks/${trackId}/timegoals`,
+      "PATCH",
       timeGoals,
     );
   },
@@ -76,7 +75,7 @@ export const trackService = {
 
   // FETCH TRACKS RIGHT AFTER ADDING A NEW TRACK
   fetchRecords: async (trackId: string): Promise<void> => {
-    await axios.post(`${API_BASE}/tracks/${trackId}/records`);
+    await authenticatedRequest(`/tracks/${trackId}/records`, "POST");
   },
 
   /** Updates the Trackmania Exchange id for a track. */

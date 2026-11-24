@@ -4,6 +4,7 @@ import (
 	"example/pvm-backend/internal/database/seeds"
 	"example/pvm-backend/internal/models"
 	"log"
+	"log/slog"
 	"os"
 
 	"github.com/joho/godotenv"
@@ -20,27 +21,34 @@ func ConnectDatabase() *gorm.DB {
 	dsn := os.Getenv("CONNECTION_STRING")
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	if err != nil {
-		panic("Failed to connect to database.")
+		log.Fatalf("failed to connect to database: %v", err)
 	}
 	return db
 }
 
+// MigrateDatabase brings the schema up to date. A failed migration stops the
+// server: running against a half-migrated schema fails later in confusing ways.
 func MigrateDatabase(db *gorm.DB) {
-	db.AutoMigrate(&models.User{})
-	db.AutoMigrate(&models.MappackTier{})
-	db.AutoMigrate(&models.MappackRank{})
-	db.AutoMigrate(&models.MapStyle{})
-	db.AutoMigrate(&models.Player{})
-	db.AutoMigrate(&models.Mappack{})
-	db.AutoMigrate(&models.Track{})
-	db.AutoMigrate(&models.Record{})
-	db.AutoMigrate(&models.MappackTrack{})
-	db.AutoMigrate(&models.TimeGoal{})
-	db.AutoMigrate(&models.TimeGoalMappackTrack{})
-	db.AutoMigrate(&models.PlayerTimeGoalAchievement{})
-	db.AutoMigrate(&models.MappackLeaderboardEntry{})
-	db.AutoMigrate(&models.MappackPermission{})
-	db.AutoMigrate(&models.OverlaySelection{})
+	err := db.AutoMigrate(
+		&models.User{},
+		&models.MappackTier{},
+		&models.MappackRank{},
+		&models.MapStyle{},
+		&models.Player{},
+		&models.Mappack{},
+		&models.Track{},
+		&models.Record{},
+		&models.MappackTrack{},
+		&models.TimeGoal{},
+		&models.TimeGoalMappackTrack{},
+		&models.PlayerTimeGoalAchievement{},
+		&models.MappackLeaderboardEntry{},
+		&models.MappackPermission{},
+		&models.OverlaySelection{},
+	)
+	if err != nil {
+		log.Fatalf("failed to migrate database: %v", err)
+	}
 
 	promoteInitialSuperAdmin(db)
 }
@@ -51,7 +59,7 @@ func MigrateDatabase(db *gorm.DB) {
 func promoteInitialSuperAdmin(db *gorm.DB) {
 	var superAdmins int64
 	if err := db.Model(&models.User{}).Where("role = ?", models.RoleSuperAdmin).Count(&superAdmins).Error; err != nil {
-		log.Printf("failed to count superadmins: %v", err)
+		slog.Error("failed to count superadmins", "error", err)
 		return
 	}
 	if superAdmins > 0 {
@@ -60,15 +68,17 @@ func promoteInitialSuperAdmin(db *gorm.DB) {
 
 	result := db.Model(&models.User{}).Where("role = ?", models.RoleAdmin).Update("role", models.RoleSuperAdmin)
 	if result.Error != nil {
-		log.Printf("failed to promote initial superadmin: %v", result.Error)
+		slog.Error("failed to promote initial superadmin", "error", result.Error)
 		return
 	}
 	if result.RowsAffected > 0 {
-		log.Printf("promoted %d existing admin(s) to superadmin", result.RowsAffected)
+		slog.Info("promoted existing admins to superadmin", "count", result.RowsAffected)
 	}
 }
 
 func SeedDatabase(db *gorm.DB) {
 	seeders := seeds.NewSeeders(db)
-	seeders.SeedAll()
+	if err := seeders.SeedAll(); err != nil {
+		slog.Error("failed to seed database", "error", err)
+	}
 }

@@ -4,7 +4,6 @@ import (
 	"example/pvm-backend/internal/clients"
 	"example/pvm-backend/internal/services"
 	"example/pvm-backend/internal/utils/constants"
-	"fmt"
 	"log/slog"
 	"time"
 )
@@ -16,11 +15,11 @@ type NadeoWorker interface {
 type nadeoWorker struct {
 	recordService services.RecordService
 	trackService  services.TrackService
-	nadeoClient   clients.NadeoAPIClient
+	nadeoClient   *clients.NadeoAPIClient
 }
 
 func NewNadeoWorker(recordService services.RecordService,
-	trackService services.TrackService, nadeoClient clients.NadeoAPIClient) NadeoWorker {
+	trackService services.TrackService, nadeoClient *clients.NadeoAPIClient) NadeoWorker {
 	return &nadeoWorker{recordService: recordService, trackService: trackService, nadeoClient: nadeoClient}
 }
 
@@ -61,13 +60,7 @@ func (n *nadeoWorker) Start() {
 						break
 					}
 
-					for j := range records {
-						records[j].TrackID = track.ID
-						records[j].ID = fmt.Sprintf("%s_%s", track.ID, records[j].PlayerID)
-						records[j].UpdatedAt = time.Now()
-					}
-
-					if err := n.recordService.SaveFetchedRecords(&records); err != nil {
+					if err := n.recordService.SaveFetchedRecords(track.ID, records); err != nil {
 						slog.Error("failed to save fetched records",
 							"track_id", track.ID,
 							"page", i,
@@ -75,25 +68,7 @@ func (n *nadeoWorker) Start() {
 						)
 					}
 
-					for _, mappackTrack := range track.MappackTrack {
-						for _, record := range records {
-							if err := n.trackService.SavePlayerMappackTrack(
-								mappackTrack.MappackID,
-								mappackTrack.TrackID,
-								record.Player.ID,
-								record.RecordTime,
-							); err != nil {
-								slog.Error("failed to save player mappack track",
-									"mappack_id", mappackTrack.MappackID,
-									"track_id", mappackTrack.TrackID,
-									"player_id", record.Player.ID,
-									"error", err,
-								)
-							}
-						}
-					}
-
-					if len(records) < 100 {
+					if len(records) < constants.RecordsPerRequest {
 						slog.Info("partial page received, stopping fetch for track",
 							"track_id", track.ID,
 							"page", i,

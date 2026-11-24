@@ -20,7 +20,6 @@ const RecordRefreshCooldown = 5 * time.Minute
 var (
 	ErrRecordRefreshNotAllowed = errors.New("refreshing records is for supporters")
 	ErrNoRecordOnTrack         = errors.New("no record found for you on this track")
-	ErrRefreshTrackNotFound    = errors.New("no such track")
 )
 
 // RecordRefreshCooldownError says how long until the user may refresh again.
@@ -62,7 +61,7 @@ func (s *recordRefreshService) RefreshOwnRecord(user *models.User, trackID strin
 
 	track, err := s.trackService.GetById(trackID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrRefreshTrackNotFound
+		return ErrTrackNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("failed to load track: %w", err)
@@ -86,8 +85,5 @@ func (s *recordRefreshService) RefreshOwnRecord(user *models.User, trackID strin
 		return fmt.Errorf("failed to fetch record from Nadeo: %w", err)
 	}
 
-	record.ID = fmt.Sprintf("%s_%s", track.ID, record.PlayerID)
-	record.UpdatedAt = time.Now()
-	records := []models.Record{record}
-	return s.recordService.SaveFetchedRecords(&records)
+	return s.recordService.SaveFetchedRecords(track.ID, []models.Record{record})
 }

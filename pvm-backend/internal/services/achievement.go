@@ -1,10 +1,12 @@
 package services
 
 import (
+	"errors"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/repositories"
 	"fmt"
-	"log"
+	"log/slog"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -13,6 +15,10 @@ import (
 type AchievementService struct {
 	achievementRepo repositories.AchievementRepository
 	trackRepo       repositories.TrackRepository
+
+	// recalculating holds a *sync.Mutex per mappack, so two recalculations of
+	// the same mappack never interleave.
+	recalculating sync.Map
 }
 
 func NewAchievementService(achievementRepo repositories.AchievementRepository, trackRepo repositories.TrackRepository) *AchievementService {
@@ -22,77 +28,54 @@ func NewAchievementService(achievementRepo repositories.AchievementRepository, t
 	}
 }
 
-// if anyone reads this, claude is goated for debug
+// CheckAndUpdateAchievements records every time goal the player's time beats on
+// the track, then updates their place on the mappack leaderboard.
 //
 // achievedAt is when the time was driven, which becomes the achievement's
 // date, rather than when it reached the site.
 func (s *AchievementService) CheckAndUpdateAchievements(playerID, mappackID, trackID string, playerTime int, achievedAt time.Time) error {
-	//	log.Printf("=== CheckAndUpdateAchievements ===")
-	//	log.Printf("Player: %s, Mappack: %s, Track: %s, Time: %d", playerID, mappackID, trackID, playerTime)
+	if err := s.recordAchievements(playerID, mappackID, trackID, playerTime, achievedAt); err != nil {
+		return err
+	}
+	return s.UpdateMappackLeaderboard(playerID, mappackID)
+}
 
+// recordAchievements creates or improves the player's achievements on one
+// track, without touching the leaderboard.
+func (s *AchievementService) recordAchievements(playerID, mappackID, trackID string, playerTime int, achievedAt time.Time) error {
 	timeGoals, err := s.trackRepo.GetTrackTimeGoals(mappackID, trackID)
 	if err != nil {
-		//	log.Printf("ERROR: Failed to get time goals: %v", err)
 		return err
 	}
 
-	//	log.Printf("Found %d time goals for this track", len(timeGoals))
+	for _, goal := range timeGoals {
+		if playerTime > goal.Time {
+			continue
+		}
 
-	if len(timeGoals) == 0 {
-		//	log.Printf("WARNING: No time goals found for track %s in mappack %s", trackID, mappackID)
-		return s.UpdateMappackLeaderboard(playerID, mappackID)
-	}
-
-	for _, tg := range timeGoals {
-		//	log.Printf("Checking time goal ID=%d, Name=%s, Required Time=%d, Player Time=%d",
-		//	tg.TimegoalID, tg.TimeGoal.Name, tg.Time, playerTime)
-
-		if playerTime <= tg.Time {
-			//	log.Printf("✓ Player beat time goal %d!", tg.TimegoalID)
-
-			existing, err := s.achievementRepo.GetAchievement(playerID, mappackID, trackID, tg.TimegoalID)
-
-			if err == gorm.ErrRecordNotFound {
-				achievement := &models.PlayerTimeGoalAchievement{
-					PlayerID:   playerID,
-					MappackID:  mappackID,
-					TrackID:    trackID,
-					TimeGoalID: tg.TimegoalID,
-					PlayerTime: playerTime,
-					AchievedAt: achievedAt,
-				}
-
-				//log.Printf("Creating new achievement...")
-				if err := s.achievementRepo.CreateAchievement(achievement); err != nil {
-					//	log.Printf("ERROR creating achievement: %v", err)
-					return err
-				}
-
-				//log.Printf("✓✓✓ NEW ACHIEVEMENT CREATED! Player %s achieved time goal %d on track %s",
-				//	playerID, tg.TimegoalID, trackID)
-			} else if err == nil && playerTime < existing.PlayerTime {
-				log.Printf("Updating achievement with better time: %d -> %d", existing.PlayerTime, playerTime)
-				if err := s.achievementRepo.UpdateAchievementTime(playerID, mappackID, trackID, tg.TimegoalID, playerTime, achievedAt); err != nil {
-					log.Printf("ERROR updating achievement time: %v", err)
-					return err
-				}
-
-				//log.Printf("✓✓✓ IMPROVED ACHIEVEMENT! Player %s improved time goal %d on track %s",
-				//	playerID, tg.TimegoalID, trackID)
-			} else if err != nil {
-				//log.Printf("ERROR checking existing achievement: %v", err)
-				return err
-			} else {
-				//log.Printf("Achievement already exists with same or better time")
+		existing, err := s.achievementRepo.GetAchievement(playerID, mappackID, trackID, goal.TimegoalID)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			achievement := &models.PlayerTimeGoalAchievement{
+				PlayerID:   playerID,
+				MappackID:  mappackID,
+				TrackID:    trackID,
+				TimeGoalID: goal.TimegoalID,
+				PlayerTime: playerTime,
+				AchievedAt: achievedAt,
 			}
-		} else {
-			//log.Printf("✗ Player did not beat time goal %d (required: %d, player: %d, diff: %d)",
-			//	tg.TimegoalID, tg.Time, playerTime, playerTime-tg.Time)
+			if err := s.achievementRepo.CreateAchievement(achievement); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case playerTime < existing.PlayerTime:
+			if err := s.achievementRepo.UpdateAchievementTime(playerID, mappackID, trackID, goal.TimegoalID, playerTime, achievedAt); err != nil {
+				return err
+			}
 		}
 	}
-
-	//log.Printf("Updating leaderboard...")
-	return s.UpdateMappackLeaderboard(playerID, mappackID)
+	return nil
 }
 
 func (s *AchievementService) UpdateMappackLeaderboard(playerID, mappackID string) error {
@@ -101,15 +84,13 @@ func (s *AchievementService) UpdateMappackLeaderboard(playerID, mappackID string
 		return err
 	}
 
-	leaderboard := &models.MappackLeaderboardEntry{
+	return s.achievementRepo.UpsertLeaderboardEntry(&models.MappackLeaderboardEntry{
 		PlayerID:              playerID,
 		MappackID:             mappackID,
 		TotalPoints:           totalPoints,
 		AchievementsCount:     achievementsCount,
 		BestAchievementsCount: bestAchievementsCount,
-	}
-
-	return s.achievementRepo.UpsertLeaderboardEntry(leaderboard)
+	})
 }
 
 func (s *AchievementService) GetPlayerAchievements(playerID, mappackID string) ([]models.PlayerTimeGoalAchievement, error) {
@@ -138,43 +119,101 @@ func (s *AchievementService) GetPlayerRank(playerID, mappackID string) (int, err
 	return s.achievementRepo.GetPlayerRank(playerID, mappackID)
 }
 
+func (s *AchievementService) GetPlayerTrackPositions(playerID string, trackIDs []string) (map[string]int, error) {
+	return s.achievementRepo.GetPlayerTrackPositions(playerID, trackIDs)
+}
+
+// RecalculateMappackAchievements brings achievements and the leaderboard up to
+// date with the mappack's current goals, tiers and records. Achievements
+// already earned keep their dates.
 func (s *AchievementService) RecalculateMappackAchievements(mappackID string) error {
-	//log.Printf("=== Recalculating achievements for mappack %s ===", mappackID)
+	unlock := s.lockMappack(mappackID)
+	defer unlock()
+	return s.recalculate(mappackID)
+}
+
+// RecalculateMappackAchievementsAsync runs RecalculateMappackAchievements in the
+// background, logging the outcome.
+func (s *AchievementService) RecalculateMappackAchievementsAsync(mappackID string) {
+	go func() {
+		if err := s.RecalculateMappackAchievements(mappackID); err != nil {
+			slog.Error("background achievement recalculation failed", "mappack_id", mappackID, "error", err)
+		}
+	}()
+}
+
+// RebuildMappackAchievements discards the mappack's achievements and rebuilds
+// them from records alone. Unlike a recalculation this also drops
+// achievements whose record no longer exists, but every achievement takes its
+// date from its record.
+func (s *AchievementService) RebuildMappackAchievements(mappackID string) error {
+	unlock := s.lockMappack(mappackID)
+	defer unlock()
+
+	if err := s.achievementRepo.DeleteMappackAchievements(mappackID); err != nil {
+		return fmt.Errorf("delete achievements: %w", err)
+	}
+	return s.recalculate(mappackID)
+}
+
+func (s *AchievementService) lockMappack(mappackID string) (unlock func()) {
+	value, _ := s.recalculating.LoadOrStore(mappackID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// recalculate replays each player's best record on every track of the
+// mappack, then updates the leaderboard once per player. The caller holds the
+// mappack's lock.
+func (s *AchievementService) recalculate(mappackID string) error {
+	start := time.Now()
 
 	tracks, err := s.trackRepo.GetTracksInMappack(mappackID)
 	if err != nil {
-		return fmt.Errorf("failed to get tracks: %w", err)
+		return fmt.Errorf("get tracks: %w", err)
 	}
 
-	//log.Printf("Found %d tracks in mappack", len(tracks))
+	// Everyone already ranked is updated too, so a player who lost their
+	// achievements also loses their points.
+	players, err := s.achievementRepo.GetLeaderboardPlayerIDs(mappackID)
+	if err != nil {
+		return fmt.Errorf("get leaderboard players: %w", err)
+	}
+	affected := make(map[string]bool, len(players))
+	for _, playerID := range players {
+		affected[playerID] = true
+	}
 
+	failures := 0
 	for _, track := range tracks {
-		log.Printf("Processing track: %s", track.TrackID)
-
 		bestRecords, err := s.achievementRepo.GetPlayerBestRecordsForTrack(track.TrackID)
 		if err != nil {
-			log.Printf("Error getting best times for track %s: %v", track.TrackID, err)
-			continue
+			return fmt.Errorf("get best records for track %s: %w", track.TrackID, err)
 		}
 
-		//log.Printf("Found %d players with records on this track", len(playerBestTimes))
-
 		for _, record := range bestRecords {
-			err := s.CheckAndUpdateAchievements(record.PlayerID, mappackID, track.TrackID, record.RecordTime, record.DrivenAt())
-			if err != nil {
-				//log.Printf("Error recalculating for player %s: %v", playerID, err)
+			affected[record.PlayerID] = true
+			if err := s.recordAchievements(record.PlayerID, mappackID, track.TrackID, record.RecordTime, record.DrivenAt()); err != nil {
+				failures++
+				slog.Error("failed to recalculate achievements",
+					"mappack_id", mappackID, "track_id", track.TrackID, "player_id", record.PlayerID, "error", err)
 			}
 		}
 	}
 
-	//log.Printf("=== Finished recalculating achievements ===")
+	for playerID := range affected {
+		if err := s.UpdateMappackLeaderboard(playerID, mappackID); err != nil {
+			failures++
+			slog.Error("failed to update leaderboard", "mappack_id", mappackID, "player_id", playerID, "error", err)
+		}
+	}
+
+	slog.Info("achievements recalculated",
+		"mappack_id", mappackID, "tracks", len(tracks), "players", len(affected),
+		"failures", failures, "duration", time.Since(start))
+	if failures > 0 {
+		return fmt.Errorf("%d updates failed while recalculating mappack %s", failures, mappackID)
+	}
 	return nil
-}
-
-func (s *AchievementService) DeleteMappackAchievements(mappackID string) error {
-	return s.achievementRepo.DeleteMappackAchievements(mappackID)
-}
-
-func (s *AchievementService) GetPlayerTrackPositions(playerID string, trackIDs []string) (map[string]int, error) {
-	return s.achievementRepo.GetPlayerTrackPositions(playerID, trackIDs)
 }

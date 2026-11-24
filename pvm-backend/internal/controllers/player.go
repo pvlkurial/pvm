@@ -2,10 +2,7 @@ package controllers
 
 import (
 	"errors"
-	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/services"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -21,60 +18,13 @@ func NewPlayerController(playerService services.PlayerService, playerProfileServ
 	return &PlayerController{playerService: playerService, playerProfileService: playerProfileService}
 }
 
-func (t *PlayerController) Create(c *gin.Context) {
-	player := models.Player{}
-
-	err := c.ShouldBind(&player)
-	if err != nil {
-		fmt.Printf("Error occured while binding Player during creation: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	}
-
-	err = t.playerService.Create(&player)
-
-	if err != nil {
-		fmt.Printf("Error occured while creating a Player: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.String(http.StatusOK, "Creation Succesful")
-	}
-
-}
-
 func (t *PlayerController) GetAll(c *gin.Context) {
-	players := []models.Player{}
-	result, err := t.playerService.GetAll(&players)
+	players, err := t.playerService.GetAll()
 	if err != nil {
-		fmt.Printf("Error occured while getting Players: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.JSON(http.StatusOK, result)
+		respondError(c, http.StatusInternalServerError, "Failed to load players", err)
+		return
 	}
-}
-
-func (t *PlayerController) GetById(c *gin.Context) {
-	id := c.Param("id")
-	result, err := t.playerService.GetById(id)
-	if err != nil {
-		fmt.Printf("Error occured while getting a Player by id: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.JSON(http.StatusOK, result)
-	}
-}
-
-func (t *PlayerController) GetPlayerInfoInMappackTrackAll(c *gin.Context) {
-	playerId := c.Param("playerId")
-	mappackId := c.Param("mappackId")
-	trackId := c.Param("trackId")
-
-	result, err := t.playerService.GetPlayerInfoInMappackTrackAll(playerId, mappackId, trackId)
-	if err != nil {
-		fmt.Printf("Error occured while getting PlayerMappackTrack info: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.JSON(http.StatusOK, result)
-	}
+	c.JSON(http.StatusOK, players)
 }
 
 func (c *PlayerController) SearchPlayersInMappack(ctx *gin.Context) {
@@ -95,7 +45,7 @@ func (c *PlayerController) SearchPlayersInMappack(ctx *gin.Context) {
 
 	players, err := c.playerService.SearchPlayersInMappack(mappackID, query, limit)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(ctx, http.StatusInternalServerError, "Failed to search players", err)
 		return
 	}
 
@@ -112,8 +62,7 @@ func (c *PlayerController) GetProfile(ctx *gin.Context) {
 	case errors.Is(err, services.ErrPlayerNotFound):
 		ctx.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	default:
-		slog.Error("failed to load player profile", "player_id", playerID, "error", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load player profile"})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load player profile", err, "player_id", playerID)
 	}
 }
 
@@ -131,8 +80,7 @@ func (c *PlayerController) GetRecentAchievements(ctx *gin.Context) {
 
 	achievements, err := c.playerProfileService.GetRecentAchievements(playerID, limit, offset)
 	if err != nil {
-		slog.Error("failed to load recent achievements", "player_id", playerID, "error", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load recent achievements"})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load recent achievements", err, "player_id", playerID)
 		return
 	}
 	ctx.JSON(http.StatusOK, achievements)

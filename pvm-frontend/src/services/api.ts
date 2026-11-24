@@ -36,3 +36,30 @@ export async function authenticatedFetch(
 
   return response;
 }
+
+/**
+ * Sends an authenticated request and throws, with the server's message, when
+ * it fails. For writes whose response body the caller does not need.
+ */
+export async function authenticatedRequest(
+  url: string,
+  method: string,
+  body?: unknown,
+): Promise<Response> {
+  const response = await authenticatedFetch(url, {
+    method,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    let message = `${method} ${url} failed (HTTP ${response.status})`;
+    try {
+      const data = await response.json();
+      if (data?.error) message = data.error;
+    } catch {
+      // Not a JSON error body; keep the generic message.
+    }
+    throw new Error(message);
+  }
+  return response;
+}

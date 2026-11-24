@@ -2,13 +2,10 @@ package controllers
 
 import (
 	"errors"
-	"example/pvm-backend/internal/clients"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/services"
-	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -16,166 +13,80 @@ import (
 
 type TrackController struct {
 	trackService services.TrackService
-	client       *clients.NadeoAPIClient
 }
 
 func NewTrackController(trackService services.TrackService) *TrackController {
 	return &TrackController{trackService: trackService}
 }
 
-func (t *TrackController) Create(c *gin.Context) {
-	trackTemp := models.Track{}
-
-	err := c.ShouldBind(&trackTemp)
-	track := t.client.FetchTrackInfo(trackTemp.ID)
-	if err != nil {
-		fmt.Printf("Error occured while binding Track during creation: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	}
-	fmt.Printf(track.MapType)
-
-	err = t.trackService.Create(track)
-
-	if err != nil {
-		fmt.Printf("Error occured while creating a Track: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.String(http.StatusOK, "Creation Succesful, %s", track)
-	}
-}
-
 func (t *TrackController) GetById(c *gin.Context) {
-	id := c.Param("track_id")
-	track, err := t.trackService.GetById(id)
-	if err != nil {
-		fmt.Printf("Error occured while getting a Track by id: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
+	track, err := t.trackService.GetById(c.Param("track_id"))
+	switch {
+	case err == nil:
 		c.JSON(http.StatusOK, track)
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		respondError(c, http.StatusNotFound, "No such track", err)
+	default:
+		respondError(c, http.StatusInternalServerError, "Failed to load track", err)
 	}
 }
 
 func (t *TrackController) GetByMappackId(c *gin.Context) {
-	id := c.Param("mappack_id")
-	tracks, err := t.trackService.GetByMappackId(id)
+	tracks, err := t.trackService.GetByMappackId(c.Param("mappack_id"))
 	if err != nil {
-		fmt.Printf("Error occured while getting a Tracks from a mappack by id: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.JSON(http.StatusOK, tracks)
+		respondError(c, http.StatusInternalServerError, "Failed to load tracks", err)
+		return
 	}
+	c.JSON(http.StatusOK, tracks)
+}
+
+type addTrackRequest struct {
+	TmxID string `json:"tmxId"`
 }
 
 func (t *TrackController) AddTrackToMappack(c *gin.Context) {
-	trackId := c.Param("track_id")
-	mappackId := c.Param("mappack_id")
-	type Payload struct {
-		TmxId string `json:"tmxId"`
-	}
-
-	var payload Payload
-	if err := c.ShouldBindJSON(&payload); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+	var request addTrackRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		respondInvalidBody(c, err)
 		return
 	}
 
-	err := t.trackService.AddTrackToMappack(trackId, mappackId, payload.TmxId)
-
-	if err != nil {
-		fmt.Printf("Error occured while Adding a track to mappack: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.String(http.StatusOK, "Added track to mappack succesfully")
+	if err := t.trackService.AddTrackToMappack(c.Param("track_id"), c.Param("mappack_id"), request.TmxID); err != nil {
+		respondError(c, http.StatusInternalServerError, "Failed to add track to mappack", err)
+		return
 	}
+	c.JSON(http.StatusOK, gin.H{"message": "Track added to mappack"})
 }
 
 func (t *TrackController) RemoveTrackFromMappack(c *gin.Context) {
-	trackId := c.Param("track_id")
-	mappackId := c.Param("mappack_id")
-
-	err := t.trackService.RemoveTrackFromMappack(trackId, mappackId)
-
-	if err != nil {
-		fmt.Printf("Error occured while removing a Track from mappack: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.String(http.StatusOK, "Removed track to mappack succesfully")
-	}
-}
-
-func (t *TrackController) CreateTimeGoalsForTrack(c *gin.Context) {
-	mappackId := c.Param("mappack_id")
-	trackId := c.Param("track_id")
-	var request []struct {
-		ID   int `json:"id"`
-		Time int `json:"time"`
-	}
-
-	if err := c.ShouldBindJSON(&request); err != nil {
-		fmt.Printf("Error binding timegoals: %s\n", err)
-		c.String(http.StatusBadRequest, "Invalid request body")
+	if err := t.trackService.RemoveTrackFromMappack(c.Param("track_id"), c.Param("mappack_id")); err != nil {
+		respondError(c, http.StatusInternalServerError, "Failed to remove track from mappack", err)
 		return
 	}
-
-	timegoals := make([]models.TimeGoalMappackTrack, len(request))
-	for i, r := range request {
-		timegoals[i] = models.TimeGoalMappackTrack{
-			TimegoalID: r.ID,
-			MappackID:  mappackId,
-			TrackID:    trackId,
-			Time:       r.Time,
-			UpdatedAt:  time.Now(),
-		}
-	}
-
-	err := t.trackService.CreateTimeGoalsForTrack(&timegoals)
-	if err != nil {
-		fmt.Printf("Error creating timegoal: %s\n", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-		return
-	}
-
-	c.String(http.StatusOK, "Creation Successful")
+	c.JSON(http.StatusOK, gin.H{"message": "Track removed from mappack"})
 }
 
 func (t *TrackController) GetTimeGoalsForTrack(c *gin.Context) {
-	trackId := c.Param("track_id")
-	mappackId := c.Param("mappack_id")
-
-	timegoals, err := t.trackService.GetTimeGoalsForTrack(trackId, mappackId)
-
+	timegoals, err := t.trackService.GetTimeGoalsForTrack(c.Param("track_id"), c.Param("mappack_id"))
 	if err != nil {
-		fmt.Printf("Error occured while getting timegoals for track: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.JSON(http.StatusOK, timegoals)
+		respondError(c, http.StatusInternalServerError, "Failed to load time goals", err)
+		return
 	}
+	c.JSON(http.StatusOK, timegoals)
 }
 
 func (t *TrackController) UpdateTimeGoalsForTrack(c *gin.Context) {
-	mappackID := c.Param("mappack_id")
-	trackID := c.Param("track_id")
 	var timegoals []models.TimeGoalMappackTrack
-
-	err := c.ShouldBind(&timegoals)
-	if err != nil {
-		fmt.Printf("Error occured while binding timegoals during update: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
+	if err := c.ShouldBindJSON(&timegoals); err != nil {
+		respondInvalidBody(c, err)
+		return
 	}
 
-	for i := range timegoals {
-		timegoals[i].MappackID = mappackID
-		timegoals[i].TrackID = trackID
+	if err := t.trackService.UpdateTimeGoalsForTrack(c.Param("mappack_id"), c.Param("track_id"), timegoals); err != nil {
+		respondError(c, http.StatusInternalServerError, "Failed to update time goals", err)
+		return
 	}
-
-	err = t.trackService.UpdateTimeGoalsForTrack(&timegoals)
-
-	if err != nil {
-		fmt.Printf("Error occured while updating timegoals for track: %s", err)
-		c.String(http.StatusInternalServerError, "Internal Server Error")
-	} else {
-		c.String(http.StatusOK, "Update Succesful")
-	}
+	c.JSON(http.StatusOK, gin.H{"message": "Time goals updated"})
 }
 
 type updateTrackRequest struct {
@@ -190,7 +101,7 @@ func (t *TrackController) UpdateTrack(c *gin.Context) {
 
 	var request updateTrackRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload: " + err.Error()})
+		respondInvalidBody(c, err)
 		return
 	}
 
@@ -202,11 +113,10 @@ func (t *TrackController) UpdateTrack(c *gin.Context) {
 	tmxID := strings.TrimSpace(*request.TmxID)
 	if err := t.trackService.UpdateTmxID(trackID, tmxID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "No such track"})
+			respondError(c, http.StatusNotFound, "No such track", err)
 			return
 		}
-		fmt.Printf("Error updating track %s: %s\n", trackID, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update track"})
+		respondError(c, http.StatusInternalServerError, "Failed to update track", err, "track_id", trackID)
 		return
 	}
 

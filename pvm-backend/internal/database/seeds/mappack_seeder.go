@@ -4,14 +4,16 @@ import (
 	"example/pvm-backend/internal/models"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type MappackSeeder struct {
 	DB *gorm.DB
 }
 
+// seedMappacks makes sure every map style exists. Existing rows are left alone,
+// so anything edited since (such as an image) survives a restart.
 func (m *MappackSeeder) seedMappacks() error {
-
 	mapStyles := []models.MapStyle{
 		{Name: "Tech"},
 		{Name: "Fullspeed"},
@@ -23,8 +25,5 @@ func (m *MappackSeeder) seedMappacks() error {
 		{Name: "LOL"},
 	}
 
-	m.DB.Save(mapStyles)
-	dbMapStyles := []models.MapStyle{}
-	m.DB.Find(&dbMapStyles)
-	return nil
+	return m.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&mapStyles).Error
 }

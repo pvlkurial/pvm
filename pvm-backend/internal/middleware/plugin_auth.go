@@ -1,23 +1,22 @@
 package middleware
 
 import (
+	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/services"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 func PluginAuthMiddleware(authService *services.AuthService) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		authHeader := ctx.GetHeader("Authorization")
-		if authHeader == "" {
+		tokenString := bearerToken(ctx)
+		if tokenString == "" {
 			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "No authorization header"})
 			ctx.Abort()
 			return
 		}
 
-		tokenString := strings.Replace(authHeader, "Bearer ", "", 1)
 		user, err := authService.ValidateJWT(tokenString)
 		if err != nil {
 			ctx.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
@@ -25,7 +24,7 @@ func PluginAuthMiddleware(authService *services.AuthService) gin.HandlerFunc {
 			return
 		}
 
-		if user.Role != "plugin" {
+		if user.Role != models.RolePlugin {
 			ctx.JSON(http.StatusForbidden, gin.H{"error": "Plugin token required"})
 			ctx.Abort()
 			return

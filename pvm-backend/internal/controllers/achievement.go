@@ -1,12 +1,13 @@
 package controllers
 
 import (
+	"errors"
 	"example/pvm-backend/internal/services"
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type AchievementController struct {
@@ -38,7 +39,7 @@ func (c *AchievementController) GetMappackLeaderboard(ctx *gin.Context) {
 
 	leaderboard, err := c.achievementService.GetMappackLeaderboard(mappackID, limit, offset)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load leaderboard", err)
 		return
 	}
 
@@ -51,7 +52,7 @@ func (c *AchievementController) GetPlayerAchievements(ctx *gin.Context) {
 
 	achievements, err := c.achievementService.GetPlayerAchievements(playerID, mappackID)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load achievements", err)
 		return
 	}
 
@@ -64,7 +65,7 @@ func (c *AchievementController) GetPlayerRank(ctx *gin.Context) {
 
 	rank, err := c.achievementService.GetPlayerRank(playerID, mappackID)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load rank", err)
 		return
 	}
 
@@ -80,36 +81,35 @@ func (c *AchievementController) GetPlayerLeaderboardEntry(ctx *gin.Context) {
 	playerID := ctx.Param("player_id")
 
 	entry, err := c.achievementService.GetPlayerLeaderboardEntry(playerID, mappackID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		respondError(ctx, http.StatusNotFound, "Player not on leaderboard", err)
+		return
+	}
 	if err != nil {
-		ctx.JSON(http.StatusNotFound, gin.H{"error": "Player not on leaderboard"})
+		respondError(ctx, http.StatusInternalServerError, "Failed to load leaderboard entry", err)
 		return
 	}
 
-	rank, _ := c.achievementService.GetPlayerRank(playerID, mappackID)
+	rank, err := c.achievementService.GetPlayerRank(playerID, mappackID)
+	if err != nil {
+		respondError(ctx, http.StatusInternalServerError, "Failed to load rank", err)
+		return
+	}
 
 	ctx.JSON(http.StatusOK, gin.H{
 		"entry": entry,
 		"rank":  rank,
 	})
 }
+
+// RecalculateMappackAchievements discards and rebuilds the mappack's
+// achievements from records. It runs to completion before responding.
 func (c *AchievementController) RecalculateMappackAchievements(ctx *gin.Context) {
 	mappackID := ctx.Param("mappack_id")
 
-	log.Printf("Starting achievement recalculation for mappack: %s", mappackID)
-
-	// Delete existing achievements first for clean recalculation
-	err := c.achievementService.DeleteMappackAchievements(mappackID)
-	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete old achievements"})
+	if err := c.achievementService.RebuildMappackAchievements(mappackID); err != nil {
+		respondError(ctx, http.StatusInternalServerError, "Failed to recalculate achievements", err, "mappack_id", mappackID)
 		return
 	}
-
-	// Recalculate
-	err = c.achievementService.RecalculateMappackAchievements(mappackID)
-	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
 	ctx.JSON(http.StatusOK, gin.H{"message": "Achievements recalculated successfully"})
 }

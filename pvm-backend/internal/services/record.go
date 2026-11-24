@@ -1,369 +1,358 @@
 package services
 
 import (
+	"errors"
 	"example/pvm-backend/internal/clients"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/models/dtos"
 	"example/pvm-backend/internal/repositories"
 	"fmt"
+	"log/slog"
 	"time"
+
+	"gorm.io/gorm"
 )
 
+var (
+	ErrTrackNotFound = errors.New("no such track")
+	// ErrTrackNotInMappack is returned when a track exists but is not part of
+	// the mappack it was requested through.
+	ErrTrackNotInMappack = errors.New("track is not in this mappack")
+)
+
+// newRecordsFetchCount is how many top records are pulled for a newly added track.
+const newRecordsFetchCount = 5
+
 type RecordService interface {
-	Create(record *models.Record) error
-	GetById(id string) (models.Record, error)
-	GetByTrackId(id string) ([]models.Record, error)
-	GetPlayersRecordsForTrack(trackId string, playerId string) ([]models.Record, error)
-	SaveFetchedRecords(records *[]models.Record) error
-	GetTrackWithRecords(mappackId string, trackId string, playerID *string) (dtos.TrackInMappackDto, error)
-	GetTrackUIDWithRecords(mappackId string, trackId string, playerID *string) (dtos.TrackInMappackDto, error)
+	GetByTrackId(trackID string) ([]models.Record, error)
+	// SaveFetchedRecords stores records for one track, creating any players not
+	// yet known, and updates achievements for each improved time.
+	SaveFetchedRecords(trackID string, records []models.Record) error
+	// FetchTopRecords pulls the current top records of a track from Nadeo and
+	// saves them. Returns how many were fetched.
+	FetchTopRecords(trackID string) (int, error)
+	// SubmitPluginPB saves a personal best the Openplanet plugin reports for the
+	// player on the map with the given UID.
+	SubmitPluginPB(playerID string, mapUID string, recordTime int) error
+	GetTrackWithRecords(mappackID string, trackID string, playerID string) (dtos.TrackInMappackDto, error)
+	GetTrackUIDWithRecords(mappackID string, trackUID string, playerID string) (dtos.TrackInMappackDto, error)
 }
 
 type recordService struct {
 	recordRepository   repositories.RecordRepository
 	playerRepository   repositories.PlayerRepository
 	trackRepository    repositories.TrackRepository
-	trackmaniaClient   clients.TrackmaniaAPIClient
+	trackmaniaClient   *clients.TrackmaniaAPIClient
+	nadeoClient        *clients.NadeoAPIClient
 	achievementService *AchievementService
 }
 
 func NewRecordService(recordRepo repositories.RecordRepository,
 	playerRepo repositories.PlayerRepository,
 	trackRepo repositories.TrackRepository,
-	trackmaniaClient clients.TrackmaniaAPIClient,
+	trackmaniaClient *clients.TrackmaniaAPIClient,
+	nadeoClient *clients.NadeoAPIClient,
 	achievementService *AchievementService) RecordService {
 	return &recordService{
 		recordRepository:   recordRepo,
 		playerRepository:   playerRepo,
 		trackRepository:    trackRepo,
+		trackmaniaClient:   trackmaniaClient,
+		nadeoClient:        nadeoClient,
 		achievementService: achievementService,
-		trackmaniaClient:   trackmaniaClient}
+	}
 }
 
-func (t *recordService) Create(record *models.Record) error {
-	return t.recordRepository.Create(record)
+func (s *recordService) GetByTrackId(trackID string) ([]models.Record, error) {
+	if _, err := s.trackRepository.GetById(trackID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrTrackNotFound
+		}
+		return nil, err
+	}
+	return s.recordRepository.GetByTrackId(trackID)
 }
 
-func (t *recordService) GetById(id string) (models.Record, error) {
-	return t.recordRepository.GetById(id)
+// recordID is the primary key of a player's record on a track. There is one
+// row per player and track, overwritten as the record improves.
+func recordID(trackID, playerID string) string {
+	return fmt.Sprintf("%s_%s", trackID, playerID)
 }
 
-func (t *recordService) GetByTrackId(id string) ([]models.Record, error) {
-	return t.recordRepository.GetByTrackId(id)
-}
-
-func (t *recordService) GetPlayersRecordsForTrack(trackId string, playerId string) ([]models.Record, error) {
-	return t.recordRepository.GetPlayersRecordsForTrack(trackId, playerId)
-}
-
-func (t *recordService) SaveFetchedRecords(records *[]models.Record) error {
-	if records == nil || len(*records) == 0 {
+func (s *recordService) SaveFetchedRecords(trackID string, records []models.Record) error {
+	if len(records) == 0 {
 		return nil
 	}
 
-	nonFoundPlayers := make([]string, 0)
-	foundTrack, err := t.trackRepository.GetById((*records)[0].TrackID)
+	track, err := s.trackRepository.GetById(trackID)
 	if err != nil {
-		return fmt.Errorf("error fetching track %s: %w", (*records)[0].TrackID, err)
-	}
-	_, err = t.playerRepository.GetById(foundTrack.Author)
-	if err != nil {
-		nonFoundPlayers = append(nonFoundPlayers, foundTrack.Author)
+		return fmt.Errorf("load track %s: %w", trackID, err)
 	}
 
-	for _, record := range *records {
-		_, err := t.playerRepository.GetById(record.PlayerID)
+	// The author is looked up alongside the drivers so the track can show their name.
+	playerIDs := make([]string, 0, len(records)+1)
+	playerIDs = append(playerIDs, track.Author)
+	for _, record := range records {
+		playerIDs = append(playerIDs, record.PlayerID)
+	}
+	if err := s.ensurePlayersExist(playerIDs); err != nil {
+		return err
+	}
+
+	now := time.Now()
+	improved := make([]models.Record, 0, len(records))
+	for _, record := range records {
+		record.TrackID = trackID
+		record.ID = recordID(trackID, record.PlayerID)
+		record.UpdatedAt = now
+
+		isPB, err := s.isPersonalBest(record.PlayerID, trackID, record.RecordTime)
 		if err != nil {
-			fmt.Printf("Player %s not found.\n", record.PlayerID)
-			nonFoundPlayers = append(nonFoundPlayers, record.PlayerID)
-		}
-	}
-	if len(nonFoundPlayers) > 0 {
-		players, err := t.trackmaniaClient.FetchPlayerNames(nonFoundPlayers)
-		if err != nil {
-			return fmt.Errorf("error fetching player names: %w", err)
-		}
-		if len(players) > 0 {
-			err = t.playerRepository.UpdatePlayersDisplayNames(&players)
-			if err != nil {
-				return fmt.Errorf("error creating players: %w", err)
-			}
-			fmt.Printf("Created/updated %d players.\n", len(players))
-		}
-		foundTrack.AuthorName = players[0].Name
-	}
-
-	personalBests := make([]models.Record, 0)
-
-	for _, record := range *records {
-
-		fmt.Printf("Record saved. Checking if PB for player %s on track %s with time %d\n",
-			record.PlayerID, record.TrackID, record.RecordTime)
-
-		isPB, err := t.isPersonalBest(record.PlayerID, record.TrackID, record.RecordTime)
-		if err != nil {
-			fmt.Printf("Error checking if personal best: %v\n", err)
+			slog.Error("failed to check personal best", "player_id", record.PlayerID, "track_id", trackID, "error", err)
 			continue
 		}
-		err = t.recordRepository.Create(&record)
-		if err != nil {
-			fmt.Printf("Error creating record for player %s: %v\n", record.PlayerID, err)
+		if err := s.recordRepository.Save(&record); err != nil {
+			slog.Error("failed to save record", "player_id", record.PlayerID, "track_id", trackID, "error", err)
 			continue
 		}
-
-		fmt.Printf("Is personal best: %v\n", isPB)
-
 		if isPB {
-			personalBests = append(personalBests, record)
-			fmt.Printf("Added to personal bests list\n")
+			improved = append(improved, record)
 		}
 	}
 
-	fmt.Printf("Found %d personal bests\n", len(personalBests))
-
-	if len(personalBests) > 0 {
-		t.checkAchievementsForRecords(personalBests)
-	} else {
-		fmt.Printf("No personal bests to check achievements for\n")
+	slog.Debug("records saved", "track_id", trackID, "count", len(records), "improved", len(improved))
+	if len(improved) > 0 {
+		s.checkAchievementsForRecords(trackID, improved)
 	}
-
 	return nil
 }
 
-func (t *recordService) GetTrackWithRecords(mappackId string, trackId string, playerID *string) (dtos.TrackInMappackDto, error) {
-	emptyTrack := dtos.TrackInMappackDto{}
-
-	trackInDb, err := t.trackRepository.GetById(trackId)
+// ensurePlayersExist creates any player not yet in the database, with their
+// display name from Trackmania.
+func (s *recordService) ensurePlayersExist(playerIDs []string) error {
+	known, err := s.playerRepository.GetByIds(playerIDs)
 	if err != nil {
-		return emptyTrack, err
+		return fmt.Errorf("look up players: %w", err)
+	}
+	knownIDs := make(map[string]bool, len(known))
+	for _, player := range known {
+		knownIDs[player.ID] = true
 	}
 
-	records, err := t.recordRepository.GetByTrackId(trackId)
-	if err != nil {
-		return emptyTrack, err
-	}
-
-	mappackTrack, err := t.trackRepository.GetTrackInMappackInfo(mappackId, trackId)
-	if err != nil {
-		return emptyTrack, err
-	}
-
-	trackTimeGoals, err := t.recordRepository.GetTrackTimeGoalsTimes(mappackId, trackId)
-	if err != nil {
-		return emptyTrack, err
-	}
-
-	var playerAchievements map[int]*models.PlayerTimeGoalAchievement
-	if playerID != nil && *playerID != "" {
-		achievements, err := t.achievementService.GetPlayerAchievementsByTrack(*playerID, mappackId, trackId)
-		if err == nil {
-			playerAchievements = make(map[int]*models.PlayerTimeGoalAchievement)
-			for _, ach := range achievements {
-				achCopy := ach
-				playerAchievements[ach.TimeGoalID] = &achCopy
-			}
+	missing := make([]string, 0)
+	for _, id := range playerIDs {
+		if id != "" && !knownIDs[id] {
+			knownIDs[id] = true // once, even if listed twice
+			missing = append(missing, id)
 		}
 	}
-
-	timeGoalDtos := make([]dtos.TrackTimeGoalDto, 0, len(trackTimeGoals))
-	for _, ttg := range trackTimeGoals {
-		dto := dtos.TrackTimeGoalDto{
-			TimeGoalID: ttg.TimegoalID,
-			Name:       ttg.TimeGoal.Name,
-			Time:       ttg.Time,
-			Multiplier: ttg.TimeGoal.Multiplier,
-			IsAchieved: false,
-		}
-
-		if playerAchievements != nil {
-			if ach, exists := playerAchievements[ttg.TimegoalID]; exists {
-				dto.IsAchieved = true
-				dto.PlayerTime = &ach.PlayerTime
-			}
-		}
-
-		timeGoalDtos = append(timeGoalDtos, dto)
+	if len(missing) == 0 {
+		return nil
 	}
 
-	var tier models.MappackTier
-	if mappackTrack.Tier != nil {
-		tier = *mappackTrack.Tier
-	} else {
-		tier = models.MappackTier{
-			Name: "Unranked",
-		}
-	}
-
-	personalBest, err := t.recordRepository.GetPlayerBestScore(*playerID, trackId)
+	players, err := s.trackmaniaClient.FetchPlayerNames(missing)
 	if err != nil {
-		personalBest = 0
+		return fmt.Errorf("fetch player names: %w", err)
 	}
-	authorName, _ := t.playerRepository.GetById(trackInDb.Author)
-
-	track := dtos.TrackInMappackDto{
-		ID:                       trackInDb.ID,
-		MapID:                    trackInDb.MapID,
-		MapUID:                   trackInDb.MapUID,
-		Name:                     trackInDb.Name,
-		Author:                   authorName.Name,
-		Submitter:                trackInDb.Submitter,
-		AuthorScore:              trackInDb.AuthorScore,
-		GoldScore:                trackInDb.GoldScore,
-		SilverScore:              trackInDb.SilverScore,
-		BronzeScore:              trackInDb.BronzeScore,
-		CollectionName:           trackInDb.CollectionName,
-		Filename:                 trackInDb.Filename,
-		MapType:                  trackInDb.MapType,
-		MapStyle:                 trackInDb.MapStyle,
-		IsPlayable:               trackInDb.IsPlayable,
-		CreatedWithGamepadEditor: trackInDb.CreatedWithGamepadEditor,
-		CreatedWithSimpleEditor:  trackInDb.CreatedWithSimpleEditor,
-		Timestamp:                trackInDb.Timestamp,
-		FileURL:                  trackInDb.FileURL,
-		ThumbnailURL:             trackInDb.ThumbnailURL,
-		Time:                     int(time.Now().Unix()),
-		UpdatedAt:                trackInDb.UpdatedAt,
-		Records:                  records,
-		TimeGoals:                timeGoalDtos,
-		DominantColor:            trackInDb.DominantColor,
-		Tier:                     tier,
-		PersonalBest:             personalBest,
-		TmxID:                    trackInDb.TmxID,
+	if len(players) == 0 {
+		return nil
 	}
-	return track, nil
+	if err := s.playerRepository.UpdatePlayersDisplayNames(&players); err != nil {
+		return fmt.Errorf("save players: %w", err)
+	}
+	slog.Info("players created", "count", len(players))
+	return nil
 }
 
-func (t *recordService) GetTrackUIDWithRecords(mappackId string, trackId string, playerID *string) (dtos.TrackInMappackDto, error) {
-	emptyTrack := dtos.TrackInMappackDto{}
-
-	trackInDb, err := t.trackRepository.GetByUID(trackId)
+func (s *recordService) FetchTopRecords(trackID string) (int, error) {
+	track, err := s.trackRepository.GetById(trackID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, ErrTrackNotFound
+	}
 	if err != nil {
-		return emptyTrack, err
+		return 0, err
 	}
 
-	records, err := t.recordRepository.GetByTrackId(trackInDb.ID)
+	records, err := s.nadeoClient.FetchRecordsOfTrack(track.MapUID, newRecordsFetchCount, 0)
 	if err != nil {
-		return emptyTrack, err
+		return 0, fmt.Errorf("fetch records from Nadeo: %w", err)
 	}
-
-	mappackTrack, err := t.trackRepository.GetTrackInMappackInfo(mappackId, trackInDb.ID)
-	if err != nil {
-		return emptyTrack, err
+	if err := s.SaveFetchedRecords(track.ID, records); err != nil {
+		return 0, err
 	}
-
-	trackTimeGoals, err := t.recordRepository.GetTrackTimeGoalsTimes(mappackId, trackInDb.ID)
-	if err != nil {
-		return emptyTrack, err
-	}
-
-	var playerAchievements map[int]*models.PlayerTimeGoalAchievement
-	if playerID != nil && *playerID != "" {
-		achievements, err := t.achievementService.GetPlayerAchievementsByTrack(*playerID, mappackId, trackInDb.ID)
-		if err == nil {
-			playerAchievements = make(map[int]*models.PlayerTimeGoalAchievement)
-			for _, ach := range achievements {
-				achCopy := ach
-				playerAchievements[ach.TimeGoalID] = &achCopy
-			}
-		}
-	}
-
-	timeGoalDtos := make([]dtos.TrackTimeGoalDto, 0, len(trackTimeGoals))
-	for _, ttg := range trackTimeGoals {
-		dto := dtos.TrackTimeGoalDto{
-			TimeGoalID: ttg.TimegoalID,
-			Name:       ttg.TimeGoal.Name,
-			Time:       ttg.Time,
-			Multiplier: ttg.TimeGoal.Multiplier,
-			IsAchieved: false,
-		}
-
-		if playerAchievements != nil {
-			if ach, exists := playerAchievements[ttg.TimegoalID]; exists {
-				dto.IsAchieved = true
-				dto.PlayerTime = &ach.PlayerTime
-			}
-		}
-
-		timeGoalDtos = append(timeGoalDtos, dto)
-	}
-
-	var tier models.MappackTier
-	if mappackTrack.Tier != nil {
-		tier = *mappackTrack.Tier
-	} else {
-		tier = models.MappackTier{
-			Name: "Unranked",
-		}
-	}
-
-	personalBest, err := t.recordRepository.GetPlayerBestScore(*playerID, trackId)
-	if err != nil {
-		personalBest = 0
-	}
-	authorName, _ := t.playerRepository.GetById(trackInDb.Author)
-
-	track := dtos.TrackInMappackDto{
-		ID:                       trackInDb.ID,
-		MapID:                    trackInDb.MapID,
-		MapUID:                   trackInDb.MapUID,
-		Name:                     trackInDb.Name,
-		Author:                   authorName.Name,
-		Submitter:                trackInDb.Submitter,
-		AuthorScore:              trackInDb.AuthorScore,
-		GoldScore:                trackInDb.GoldScore,
-		SilverScore:              trackInDb.SilverScore,
-		BronzeScore:              trackInDb.BronzeScore,
-		CollectionName:           trackInDb.CollectionName,
-		Filename:                 trackInDb.Filename,
-		MapType:                  trackInDb.MapType,
-		MapStyle:                 trackInDb.MapStyle,
-		IsPlayable:               trackInDb.IsPlayable,
-		CreatedWithGamepadEditor: trackInDb.CreatedWithGamepadEditor,
-		CreatedWithSimpleEditor:  trackInDb.CreatedWithSimpleEditor,
-		Timestamp:                trackInDb.Timestamp,
-		FileURL:                  trackInDb.FileURL,
-		ThumbnailURL:             trackInDb.ThumbnailURL,
-		Time:                     int(time.Now().Unix()),
-		UpdatedAt:                trackInDb.UpdatedAt,
-		Records:                  records,
-		TimeGoals:                timeGoalDtos,
-		DominantColor:            trackInDb.DominantColor,
-		Tier:                     tier,
-		PersonalBest:             personalBest,
-		TmxID:                    trackInDb.TmxID,
-	}
-	return track, nil
+	return len(records), nil
 }
 
-func (t *recordService) checkAchievementsForRecords(records []models.Record) {
-	mappackIDs, err := t.trackRepository.GetMappacksForTrack(records[0].TrackID)
+func (s *recordService) SubmitPluginPB(playerID string, mapUID string, recordTime int) error {
+	track, err := s.trackRepository.GetByUID(mapUID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrTrackNotFound
+	}
 	if err != nil {
-		fmt.Printf("Error getting mappacks for track %s: %v\n", records[0].TrackID, err)
+		return err
+	}
+
+	// The plugin submits a PB as soon as it is driven, so it was set just now.
+	record := models.Record{
+		PlayerID:   playerID,
+		RecordTime: recordTime,
+		Timestamp:  time.Now().Unix(),
+	}
+	return s.SaveFetchedRecords(track.ID, []models.Record{record})
+}
+
+func (s *recordService) GetTrackWithRecords(mappackID string, trackID string, playerID string) (dtos.TrackInMappackDto, error) {
+	track, err := s.trackRepository.GetById(trackID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return dtos.TrackInMappackDto{}, ErrTrackNotFound
+	}
+	if err != nil {
+		return dtos.TrackInMappackDto{}, err
+	}
+	return s.buildTrackInMappack(mappackID, track, playerID)
+}
+
+func (s *recordService) GetTrackUIDWithRecords(mappackID string, trackUID string, playerID string) (dtos.TrackInMappackDto, error) {
+	track, err := s.trackRepository.GetByUID(trackUID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return dtos.TrackInMappackDto{}, ErrTrackNotFound
+	}
+	if err != nil {
+		return dtos.TrackInMappackDto{}, err
+	}
+	return s.buildTrackInMappack(mappackID, track, playerID)
+}
+
+// buildTrackInMappack assembles a track as it appears in one mappack: its
+// records, tier, time goals and, when playerID is set, that player's progress.
+func (s *recordService) buildTrackInMappack(mappackID string, track models.Track, playerID string) (dtos.TrackInMappackDto, error) {
+	mappackTrack, err := s.trackRepository.GetTrackInMappackInfo(mappackID, track.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return dtos.TrackInMappackDto{}, ErrTrackNotInMappack
+	}
+	if err != nil {
+		return dtos.TrackInMappackDto{}, err
+	}
+
+	records, err := s.recordRepository.GetByTrackId(track.ID)
+	if err != nil {
+		return dtos.TrackInMappackDto{}, err
+	}
+
+	trackTimeGoals, err := s.trackRepository.GetTrackTimeGoals(mappackID, track.ID)
+	if err != nil {
+		return dtos.TrackInMappackDto{}, err
+	}
+
+	achieved := make(map[int]models.PlayerTimeGoalAchievement)
+	personalBest := 0
+	if playerID != "" {
+		achievements, err := s.achievementService.GetPlayerAchievementsByTrack(playerID, mappackID, track.ID)
+		if err != nil {
+			return dtos.TrackInMappackDto{}, err
+		}
+		for _, achievement := range achievements {
+			achieved[achievement.TimeGoalID] = achievement
+		}
+
+		best, err := s.recordRepository.GetPlayerBestScore(playerID, track.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return dtos.TrackInMappackDto{}, err
+		}
+		personalBest = best
+	}
+
+	timeGoals := make([]dtos.TrackTimeGoalDto, 0, len(trackTimeGoals))
+	for _, goal := range trackTimeGoals {
+		dto := dtos.TrackTimeGoalDto{
+			TimeGoalID: goal.TimegoalID,
+			Name:       goal.TimeGoal.Name,
+			Time:       goal.Time,
+			Multiplier: goal.TimeGoal.Multiplier,
+		}
+		// An achievement only counts while the player's time still beats the
+		// goal, which may have been made harder since.
+		if achievement, ok := achieved[goal.TimegoalID]; ok && achievement.PlayerTime <= goal.Time {
+			playerTime := achievement.PlayerTime
+			dto.IsAchieved = true
+			dto.PlayerTime = &playerTime
+		}
+		timeGoals = append(timeGoals, dto)
+	}
+
+	tier := models.MappackTier{Name: "Unranked"}
+	if mappackTrack.Tier != nil {
+		tier = *mappackTrack.Tier
+	}
+
+	authorName := track.Author
+	if author, err := s.playerRepository.GetById(track.Author); err == nil {
+		authorName = author.Name
+	}
+
+	return dtos.TrackInMappackDto{
+		ID:                       track.ID,
+		MapID:                    track.MapID,
+		MapUID:                   track.MapUID,
+		Name:                     track.Name,
+		Author:                   authorName,
+		Submitter:                track.Submitter,
+		AuthorScore:              track.AuthorScore,
+		GoldScore:                track.GoldScore,
+		SilverScore:              track.SilverScore,
+		BronzeScore:              track.BronzeScore,
+		CollectionName:           track.CollectionName,
+		Filename:                 track.Filename,
+		MapType:                  track.MapType,
+		MapStyle:                 track.MapStyle,
+		IsPlayable:               track.IsPlayable,
+		CreatedWithGamepadEditor: track.CreatedWithGamepadEditor,
+		CreatedWithSimpleEditor:  track.CreatedWithSimpleEditor,
+		Timestamp:                track.Timestamp,
+		FileURL:                  track.FileURL,
+		ThumbnailURL:             track.ThumbnailURL,
+		Time:                     int(time.Now().Unix()),
+		UpdatedAt:                track.UpdatedAt,
+		Records:                  records,
+		TimeGoals:                timeGoals,
+		DominantColor:            track.DominantColor,
+		Tier:                     tier,
+		PersonalBest:             personalBest,
+		TmxID:                    track.TmxID,
+	}, nil
+}
+
+func (s *recordService) checkAchievementsForRecords(trackID string, records []models.Record) {
+	mappackIDs, err := s.trackRepository.GetMappacksForTrack(trackID)
+	if err != nil {
+		slog.Error("failed to get mappacks for track", "track_id", trackID, "error", err)
 		return
 	}
 
 	for _, record := range records {
 		for _, mappackID := range mappackIDs {
-			err := t.achievementService.CheckAndUpdateAchievements(
+			err := s.achievementService.CheckAndUpdateAchievements(
 				record.PlayerID,
 				mappackID,
-				record.TrackID,
+				trackID,
 				record.RecordTime,
 				record.DrivenAt(),
 			)
 			if err != nil {
-				fmt.Printf("Error checking achievements for player %s on track %s in mappack %s: %v\n",
-					record.PlayerID, record.TrackID, mappackID, err)
+				slog.Error("failed to update achievements",
+					"player_id", record.PlayerID, "track_id", trackID, "mappack_id", mappackID, "error", err)
 			}
 		}
 	}
 }
-func (t *recordService) isPersonalBest(playerID, trackID string, score int) (bool, error) {
-	bestScore, err := t.recordRepository.GetPlayerBestScore(playerID, trackID)
-	if err != nil {
+
+func (s *recordService) isPersonalBest(playerID, trackID string, score int) (bool, error) {
+	bestScore, err := s.recordRepository.GetPlayerBestScore(playerID, trackID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return true, nil
 	}
-
+	if err != nil {
+		return false, err
+	}
 	return score < bestScore, nil
 }

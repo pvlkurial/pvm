@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/models/dtos"
 	"time"
@@ -21,6 +22,7 @@ type AchievementRepository interface {
 	GetLeaderboard(mappackID string, limit, offset int) ([]models.MappackLeaderboardEntry, error)
 	GetLeaderboardEntry(playerID, mappackID string) (*models.MappackLeaderboardEntry, error)
 	GetPlayerRank(playerID, mappackID string) (int, error)
+	GetLeaderboardPlayerIDs(mappackID string) ([]string, error)
 	CalculatePlayerPoints(playerID, mappackID string) (totalPoints, achievementsCount, bestAchievementsCount int, err error)
 
 	GetPlayerBestRecordsForTrack(trackID string) ([]models.Record, error)
@@ -121,7 +123,7 @@ func (r *achievementRepository) GetLeaderboardEntry(playerID, mappackID string) 
 func (r *achievementRepository) GetPlayerRank(playerID, mappackID string) (int, error) {
 	entry, err := r.GetLeaderboardEntry(playerID, mappackID)
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, nil
 		}
 		return 0, err
@@ -136,6 +138,14 @@ func (r *achievementRepository) GetPlayerRank(playerID, mappackID string) (int, 
 	return int(rank) + 1, err
 }
 
+func (r *achievementRepository) GetLeaderboardPlayerIDs(mappackID string) ([]string, error) {
+	var playerIDs []string
+	err := r.db.Model(&models.MappackLeaderboardEntry{}).
+		Where("mappack_id = ?", mappackID).
+		Pluck("player_id", &playerIDs).Error
+	return playerIDs, err
+}
+
 func (r *achievementRepository) CalculatePlayerPoints(playerID, mappackID string) (totalPoints, achievementsCount, bestAchievementsCount int, err error) {
 	type PointsResult struct {
 		TotalPoints           int
@@ -148,7 +158,7 @@ func (r *achievementRepository) CalculatePlayerPoints(playerID, mappackID string
 	err = r.db.Raw(`
     SELECT
         COALESCE(SUM(best.best_points), 0) as total_points,
-        SUM(best.achievement_count)         as achievements_count,
+        COALESCE(SUM(best.achievement_count), 0) as achievements_count,
         COUNT(*)                            as best_achievements_count
     FROM (
         SELECT

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"log/slog"
+	"os"
+
 	"example/pvm-backend/internal/api"
 	"example/pvm-backend/internal/database"
 	"example/pvm-backend/internal/utils/logger"
@@ -9,13 +12,18 @@ import (
 )
 
 func main() {
-
 	logger.Init()
 
 	router := gin.Default()
 	db := database.ConnectDatabase()
 	database.MigrateDatabase(db)
 	database.SeedDatabase(db)
-	r := api.Routes{router, db}
-	r.InitRoutes()
+
+	routes := api.Routes{Engine: router, DB: db}
+	routes.InitRoutes()
+
+	if err := router.Run(":8080"); err != nil {
+		slog.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
 }

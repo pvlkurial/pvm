@@ -11,11 +11,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 )
 
+// TrackmaniaAPIClient is shared by the HTTP handlers and the background worker,
+// so its cached token is guarded by a mutex.
 type TrackmaniaAPIClient struct {
-	client      *http.Client
+	client *http.Client
+
+	mu          sync.Mutex
 	accessToken string
 	expiresAt   time.Time
 }
@@ -29,17 +34,16 @@ func NewTrackmaniaAPIClient() *TrackmaniaAPIClient {
 }
 
 func (c *TrackmaniaAPIClient) GetToken() (string, error) {
-	if c.accessToken != "" && time.Now().Before(c.expiresAt) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Renewed a minute early, so a token never expires mid-request.
+	if c.accessToken != "" && time.Now().Add(time.Minute).Before(c.expiresAt) {
 		slog.Debug("using cached OAuth token", "expires_at", c.expiresAt)
 		return c.accessToken, nil
 	}
 
-	return c.RefreshOrFetchToken()
-}
-
-func (c *TrackmaniaAPIClient) RefreshOrFetchToken() (string, error) {
 	slog.Debug("fetching new OAuth token")
-
 	tokenResp, err := c.FetchNewToken()
 	if err != nil {
 		slog.Error("failed to fetch OAuth token", "error", err)

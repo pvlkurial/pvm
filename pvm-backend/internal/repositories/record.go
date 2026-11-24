@@ -7,75 +7,53 @@ import (
 )
 
 type RecordRepository interface {
-	Create(record *models.Record) error
-	GetById(id string) (models.Record, error)
-	GetByTrackId(id string) ([]models.Record, error)
-	GetPlayersRecordsForTrack(trackId string, playerId string) ([]models.Record, error)
-	GetTrackTimeGoalsTimes(mappackId string, trackId string) ([]models.TimeGoalMappackTrack, error)
+	// Save inserts the record or overwrites the one with the same id.
+	Save(record *models.Record) error
+	GetByTrackId(trackID string) ([]models.Record, error)
+	// GetPlayerBestScore returns gorm.ErrRecordNotFound when the player has no
+	// record on the track.
 	GetPlayerBestScore(playerID, trackID string) (int, error)
 }
 
 type recordRepository struct {
-	DB *gorm.DB
+	db *gorm.DB
 }
 
 func NewRecordRepository(db *gorm.DB) RecordRepository {
-	return &recordRepository{DB: db}
+	return &recordRepository{db: db}
 }
 
-func (t *recordRepository) Create(record *models.Record) error {
-	return t.DB.Save(&record).Error
+func (r *recordRepository) Save(record *models.Record) error {
+	return r.db.Save(record).Error
 }
 
-func (t *recordRepository) GetById(id string) (models.Record, error) {
-	record := models.Record{}
-	err := t.DB.First(&record).Where("ID = ?", id).Error
-	return record, err
-}
-
-func (t *recordRepository) GetByTrackId(id string) ([]models.Record, error) {
+// GetByTrackId returns each player's latest record on the track.
+func (r *recordRepository) GetByTrackId(trackID string) ([]models.Record, error) {
 	records := []models.Record{}
-	subQuery := t.DB.Table("records").
+	latest := r.db.Table("records").
 		Select("player_id, MAX(updated_at) as max_time").
-		Where("track_id = ?", id).
+		Where("track_id = ?", trackID).
 		Group("player_id")
 
-	err := t.DB.
+	err := r.db.
 		Preload("Player").
-		Joins("INNER JOIN (?) as latest ON records.player_id = latest.player_id AND records.updated_at = latest.max_time", subQuery).
-		Where("records.track_id = ?", id).
+		Joins("INNER JOIN (?) as latest ON records.player_id = latest.player_id AND records.updated_at = latest.max_time", latest).
+		Where("records.track_id = ?", trackID).
 		Find(&records).Error
-
 	return records, err
-}
-
-func (t *recordRepository) GetPlayersRecordsForTrack(trackId string, playerId string) ([]models.Record, error) {
-	records := []models.Record{}
-	err := t.DB.Where("track_id = ?", trackId).Where("player_id = ?", playerId).Find(&records).Error
-	return records, err
-}
-
-func (t *recordRepository) GetTrackTimeGoalsTimes(mappackId string, trackId string) ([]models.TimeGoalMappackTrack, error) {
-	var timeGoals []models.TimeGoalMappackTrack
-	err := t.DB.Preload("TimeGoal").Where("mappack_id = ? AND track_id = ?", mappackId, trackId).Find(&timeGoals).Error
-	return timeGoals, err
 }
 
 func (r *recordRepository) GetPlayerBestScore(playerID, trackID string) (int, error) {
 	var bestScore *int
-	err := r.DB.Model(&models.Record{}).
+	err := r.db.Model(&models.Record{}).
 		Where("player_id = ? AND track_id = ?", playerID, trackID).
 		Select("MIN(record_time)").
 		Scan(&bestScore).Error
-
 	if err != nil {
 		return 0, err
 	}
-
-	// If no record was found, bestScore will be 0
 	if bestScore == nil {
 		return 0, gorm.ErrRecordNotFound
 	}
-
 	return *bestScore, nil
 }

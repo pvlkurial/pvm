@@ -107,7 +107,7 @@ func (s *AuthService) CreateOrUpdateUser(tmUser *TrackmaniaUser) (*models.User, 
 		user = models.User{
 			ID:   tmUser.AccountID,
 			Name: tmUser.Name,
-			Role: "user",
+			Role: models.RoleUser,
 		}
 		if err := s.db.Create(&user).Error; err != nil {
 			return nil, err
@@ -143,22 +143,27 @@ func (s *AuthService) ValidateJWT(tokenString string) (*models.User, error) {
 		}
 		return []byte(s.jwtSecret), nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
 
-	if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
-		user := &models.User{
-			ID:   claims["user_id"].(string),
-			Name: claims["name"].(string),
-			Role: claims["role"].(string),
-		}
-		return user, nil
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok || !token.Valid {
+		return nil, fmt.Errorf("invalid token")
 	}
 
-	return nil, fmt.Errorf("invalid token")
+	// Checked assertions: a validly signed token missing a claim must be
+	// rejected, not panic the request.
+	userID, _ := claims["user_id"].(string)
+	name, _ := claims["name"].(string)
+	role, _ := claims["role"].(string)
+	if userID == "" || role == "" {
+		return nil, fmt.Errorf("token is missing claims")
+	}
+
+	return &models.User{ID: userID, Name: name, Role: role}, nil
 }
+
 // GetUserByID loads the current persisted user. Callers use this rather than the
 // JWT claims so role changes take effect immediately instead of at token expiry.
 func (s *AuthService) GetUserByID(id string) (*models.User, error) {
@@ -211,6 +216,6 @@ func (s *AuthService) VerifyOpenplanetToken(opToken string) (*models.User, error
 		return nil, err
 	}
 
-	user.Role = "plugin"
+	user.Role = models.RolePlugin
 	return user, nil
 }

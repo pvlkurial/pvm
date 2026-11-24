@@ -7,23 +7,23 @@ import (
 	"example/pvm-backend/internal/repositories"
 	"example/pvm-backend/internal/utils"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"gorm.io/gorm"
 )
 
 type TrackService interface {
-	Create(track *models.Track) error
 	GetById(id string) (models.Track, error)
 	GetAll() ([]models.Track, error)
-	GetByMappackId(id string) ([]models.Track, error)
-	AddTrackToMappack(trackId string, mappackId string, tmxId string) error
-	RemoveTrackFromMappack(trackId string, mappackId string) error
-	CreateTimeGoalsForTrack(timegoals *[]models.TimeGoalMappackTrack) error
-	GetTimeGoalsForTrack(trackId string, mappackId string) ([]models.TimeGoalMappackTrack, error)
-	UpdateTimeGoalsForTrack(timegoals *[]models.TimeGoalMappackTrack) error
-	GetByUID(uid string) (models.Track, error)
-	SavePlayerMappackTrack(mappackId string, trackId string, playerId string, achievedTime int) error
+	GetByMappackId(mappackID string) ([]models.Track, error)
+	// AddTrackToMappack adds a track to a mappack, first importing it from
+	// Nadeo if the site does not know it yet.
+	AddTrackToMappack(trackID string, mappackID string, tmxID string) error
+	RemoveTrackFromMappack(trackID string, mappackID string) error
+	GetTimeGoalsForTrack(trackID string, mappackID string) ([]models.TimeGoalMappackTrack, error)
+	// UpdateTimeGoalsForTrack sets the time of each goal on a track in a mappack.
+	UpdateTimeGoalsForTrack(mappackID string, trackID string, timegoals []models.TimeGoalMappackTrack) error
 	UpdateTmxID(trackID string, tmxID string) error
 }
 
@@ -36,92 +36,77 @@ func NewTrackService(repo repositories.TrackRepository, client *clients.NadeoAPI
 	return &trackService{trackRepository: repo, client: client}
 }
 
-func (t *trackService) Create(track *models.Track) error {
-	return t.trackRepository.Create(track)
+func (s *trackService) GetById(id string) (models.Track, error) {
+	return s.trackRepository.GetById(id)
 }
 
-func (t *trackService) GetById(id string) (models.Track, error) {
-	return t.trackRepository.GetById(id)
+func (s *trackService) GetAll() ([]models.Track, error) {
+	return s.trackRepository.GetAll()
 }
 
-func (t *trackService) GetAll() ([]models.Track, error) {
-	return t.trackRepository.GetAll()
+func (s *trackService) GetByMappackId(mappackID string) ([]models.Track, error) {
+	return s.trackRepository.GetByMappackId(mappackID)
 }
 
-func (t *trackService) GetByMappackId(id string) ([]models.Track, error) {
-	return t.trackRepository.GetByMappackId(id)
-}
-
-func (t *trackService) AddTrackToMappack(trackId string, mappackId string, tmxId string) error {
-	_, err := t.trackRepository.GetById(trackId)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			track := t.client.FetchTrackInfo(trackId)
-			if track == nil {
-				return fmt.Errorf("fetch track info: %w", err)
-			}
-			color, err := utils.GetDistinctiveColor(track.ThumbnailURL)
-			if err != nil {
-				color = "#000000"
-			}
-			track.DominantColor = color
-			track.TmxID = tmxId
-			err = t.trackRepository.Create(track)
-			if err != nil {
-				return fmt.Errorf("create track: %w", err)
-			}
-		} else {
+func (s *trackService) AddTrackToMappack(trackID string, mappackID string, tmxID string) error {
+	_, err := s.trackRepository.GetById(trackID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := s.importTrack(trackID, tmxID); err != nil {
 			return err
 		}
+	} else if err != nil {
+		return err
 	}
 
-	mappackTrack := models.MappackTrack{
-		MappackID: mappackId,
-		TrackID:   trackId,
+	return s.trackRepository.AddTrackToMappack(&models.MappackTrack{
+		MappackID: mappackID,
+		TrackID:   trackID,
 		CreatedAt: time.Now(),
+	})
+}
+
+// importTrack fetches a track from Nadeo and stores it, with the dominant
+// colour of its thumbnail.
+func (s *trackService) importTrack(trackID string, tmxID string) error {
+	track, err := s.client.FetchTrackInfo(trackID)
+	if err != nil {
+		return fmt.Errorf("fetch track %s from Nadeo: %w", trackID, err)
 	}
 
-	return t.trackRepository.AddTrackToMappack(&mappackTrack)
-}
-
-func (t *trackService) RemoveTrackFromMappack(trackId string, mappackId string) error {
-	return t.trackRepository.RemoveTrackFromMappack(trackId, mappackId)
-}
-
-func (t *trackService) CreateTimeGoalsForTrack(timegoals *[]models.TimeGoalMappackTrack) error {
-	return t.trackRepository.CreateTimeGoalsForTrack(timegoals)
-}
-
-func (t *trackService) GetTimeGoalsForTrack(trackId string, mappackId string) ([]models.TimeGoalMappackTrack, error) {
-	return t.trackRepository.GetTimeGoalsForTrack(trackId, mappackId)
-}
-
-func (t *trackService) UpdateTimeGoalsForTrack(timegoals *[]models.TimeGoalMappackTrack) error {
-	return t.trackRepository.UpdateTimeGoalsForTrack(timegoals)
-}
-
-func (t *trackService) GetByUID(uid string) (models.Track, error) {
-	return t.trackRepository.GetByUID(uid)
-}
-
-func (t *trackService) SavePlayerMappackTrack(mappackId string, trackId string, playerId string, achievedTime int) error {
-	timegoals, _ := t.GetTimeGoalsForTrack(trackId, mappackId)
-	achievedTimeGoal := models.TimeGoalMappackTrack{}
-	for i := 0; i < len(timegoals); i++ {
-		if achievedTime >= timegoals[i].Time {
-			achievedTimeGoal = timegoals[i]
-		}
+	color, err := utils.GetDistinctiveColor(track.ThumbnailURL)
+	if err != nil {
+		slog.Warn("could not read thumbnail colour, using black", "track_id", trackID, "error", err)
+		color = "#000000"
 	}
-	playerMappackTrack := models.PlayerMappackTrack{
-		PlayerID:         playerId,
-		MappackID:        mappackId,
-		TrackID:          trackId,
-		Score:            achievedTime,
-		AchievedTimeGoal: achievedTimeGoal,
+	track.DominantColor = color
+	track.TmxID = tmxID
+
+	if err := s.trackRepository.Create(track); err != nil {
+		return fmt.Errorf("create track: %w", err)
 	}
-	return t.trackRepository.SavePlayerMappackTrack(&playerMappackTrack)
+	return nil
 }
 
-func (t *trackService) UpdateTmxID(trackID string, tmxID string) error {
-	return t.trackRepository.UpdateTmxID(trackID, tmxID)
+func (s *trackService) RemoveTrackFromMappack(trackID string, mappackID string) error {
+	return s.trackRepository.RemoveTrackFromMappack(trackID, mappackID)
+}
+
+func (s *trackService) GetTimeGoalsForTrack(trackID string, mappackID string) ([]models.TimeGoalMappackTrack, error) {
+	return s.trackRepository.GetTimeGoalsForTrack(trackID, mappackID)
+}
+
+func (s *trackService) UpdateTimeGoalsForTrack(mappackID string, trackID string, timegoals []models.TimeGoalMappackTrack) error {
+	now := time.Now()
+	for i := range timegoals {
+		// Taken from the URL, never the body, so a request scoped to one mappack
+		// cannot write another mappack's times.
+		timegoals[i].MappackID = mappackID
+		timegoals[i].TrackID = trackID
+		timegoals[i].UpdatedAt = now
+	}
+	return s.trackRepository.SaveTimeGoalsForTrack(timegoals)
+}
+
+func (s *trackService) UpdateTmxID(trackID string, tmxID string) error {
+	return s.trackRepository.UpdateTmxID(trackID, tmxID)
 }

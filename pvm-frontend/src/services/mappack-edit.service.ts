@@ -1,5 +1,5 @@
 import { Mappack } from "@/types/mappack.types";
-import { API_BASE } from "@/constants/miscellaneous";
+import { authenticatedRequest } from "./api";
 import { DEFAULT_MAPPACK_TYPE } from "@/constants/mappack-types";
 
 export const mappackEditService = {
@@ -71,50 +71,25 @@ export const mappackEditService = {
       })),
     };
 
-    const response = await fetch(`${API_BASE}/mappacks`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to update mappack: ${errorText}`);
-    }
+    await authenticatedRequest(`/mappacks/${mappack.id}`, "PUT", payload);
   },
 
   deleteTimeGoal: async (
     mappackId: string,
     timeGoalId: number,
   ): Promise<void> => {
-    const response = await fetch(
-      `${API_BASE}/mappacks/${mappackId}/timegoals/${timeGoalId}`,
-      { method: "DELETE" },
-    );
-    if (!response.ok) throw new Error("Failed to delete time goal");
+    await authenticatedRequest(`/mappacks/${mappackId}/timegoals/${timeGoalId}`, "DELETE");
   },
 
   deleteTier: async (mappackId: string, tierId: number): Promise<void> => {
-    const response = await fetch(
-      `${API_BASE}/mappacks/${mappackId}/tiers/${tierId}`,
-      { method: "DELETE" },
-    );
-    if (!response.ok) throw new Error("Failed to delete tier");
+    await authenticatedRequest(`/mappacks/${mappackId}/tiers/${tierId}`, "DELETE");
   },
 
   deleteRank: async (mappackId: string, rankId: number): Promise<void> => {
-    const response = await fetch(
-      `${API_BASE}/mappacks/${mappackId}/ranks/${rankId}`,
-      { method: "DELETE" },
-    );
-    if (!response.ok) throw new Error("Failed to delete rank");
+    await authenticatedRequest(`/mappacks/${mappackId}/ranks/${rankId}`, "DELETE");
   },
 
   deleteTrack: async (mappackId: string, trackId: string): Promise<void> => {
-    const response = await fetch(
-      `${API_BASE}/mappacks/${mappackId}/tracks/${trackId}`,
-      { method: "DELETE" },
-    );
-    if (!response.ok) throw new Error("Failed to delete track");
+    await authenticatedRequest(`/mappacks/${mappackId}/tracks/${trackId}`, "DELETE");
   },
 };

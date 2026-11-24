@@ -87,7 +87,7 @@ func (r *permissionRepository) SearchPlayersWithRoles(query string, limit int) (
       CASE WHEN p.name ILIKE ? THEN 0 ELSE 1 END,
       p.name ASC
     LIMIT ?
-  `, models.RoleUser, "%"+query+"%", query+"%", limit).Scan(&results).Error
+  `, models.RoleUser, "%"+EscapeLike(query)+"%", EscapeLike(query)+"%", limit).Scan(&results).Error
 	return results, err
 }
 

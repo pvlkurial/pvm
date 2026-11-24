@@ -6,31 +6,29 @@ import (
 )
 
 type Controllers struct {
-	MappackController     MappackController
-	PlayerController      PlayerController
-	RecordController      RecordController
-	TrackController       TrackController
-	AchievementController AchievementController
-	AuthController        AuthController
-	TmxController         TmxController
-	AdminController       AdminController
-	OverlayController     OverlayController
-	PatreonController     PatreonController
+	MappackController     *MappackController
+	PlayerController      *PlayerController
+	RecordController      *RecordController
+	TrackController       *TrackController
+	AchievementController *AchievementController
+	AuthController        *AuthController
+	TmxController         *TmxController
+	AdminController       *AdminController
+	OverlayController     *OverlayController
+	PatreonController     *PatreonController
 }
 
-func NewControllers(services services.Services, client *clients.NadeoAPIClient, tmxClient clients.TmxApiClient) *Controllers {
-	mappackController := NewMappackController(services.MappackService, &services.AchievementService)
-	playerController := NewPlayerController(services.PlayerService, services.PlayerProfile)
-	recordController := NewRecordController(services.RecordService, services.RecordRefresh, services.TracksService, client, services.AchievementService)
-	trackController := NewTrackController(services.TracksService)
-	achievementController := NewAchievementController(&services.AchievementService)
-	authController := NewAuthController(&services.AuthService)
-	tmxController := NewTmxController(tmxClient)
-	adminController := NewAdminController(services.PermissionService, services.MappackService)
-	overlayController := NewOverlayController(services.OverlayService)
-	patreonController := NewPatreonController(services.PatreonService)
-
-	return &Controllers{MappackController: *mappackController, PlayerController: *playerController,
-		RecordController: *recordController, TrackController: *trackController, AchievementController: *achievementController, AuthController: *authController, TmxController: *tmxController, AdminController: *adminController,
-		OverlayController: *overlayController, PatreonController: *patreonController}
+func NewControllers(services *services.Services, tmxClient *clients.TmxAPIClient) *Controllers {
+	return &Controllers{
+		MappackController:     NewMappackController(services.MappackService),
+		PlayerController:      NewPlayerController(services.PlayerService, services.PlayerProfile),
+		RecordController:      NewRecordController(services.RecordService, services.RecordRefresh),
+		TrackController:       NewTrackController(services.TracksService),
+		AchievementController: NewAchievementController(services.AchievementService),
+		AuthController:        NewAuthController(services.AuthService),
+		TmxController:         NewTmxController(tmxClient),
+		AdminController:       NewAdminController(services.PermissionService, services.MappackService),
+		OverlayController:     NewOverlayController(services.OverlayService),
+		PatreonController:     NewPatreonController(services.PatreonService),
+	}
 }

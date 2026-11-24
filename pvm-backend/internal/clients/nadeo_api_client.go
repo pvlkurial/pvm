@@ -1,10 +1,10 @@
 package clients
 
 import (
-	"errors"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/models/dtos/responses"
 	"example/pvm-backend/internal/utils/constants"
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,8 +26,12 @@ type tokenData struct {
 	expiresAt    time.Time
 }
 
+// NadeoAPIClient is shared by the HTTP handlers and the background worker, so
+// its token cache is guarded by a mutex.
 type NadeoAPIClient struct {
 	client *http.Client
+
+	mu     sync.Mutex
 	tokens map[string]*tokenData
 }
 
@@ -39,30 +44,23 @@ func NewNadeoAPIClient() *NadeoAPIClient {
 	}
 }
 
-// Call this to get a token for the given audience.
+// GetToken returns a valid token for the audience, refreshing or fetching one
+// when needed. Concurrent callers wait for a single refresh rather than each
+// starting their own.
 func (c *NadeoAPIClient) GetToken(audience string) (string, error) {
-	data, exists := c.tokens[audience]
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
+	data, exists := c.tokens[audience]
 	if exists && data.accessToken != "" &&
 		time.Now().Add(constants.TokenExpirationBufferInMinutes*time.Minute).Before(data.expiresAt) {
 		slog.Debug("using cached token", "audience", audience, "expires_at", data.expiresAt)
 		return data.accessToken, nil
 	}
 
-	return c.RefreshOrFetchToken(audience)
-}
-
-func (c *NadeoAPIClient) RefreshOrFetchToken(audience string) (string, error) {
-	if data, exists := c.tokens[audience]; exists {
-		if data.accessToken != "" && time.Now().Add(constants.TokenExpirationBufferInMinutes*time.Minute).Before(data.expiresAt) {
-			return data.accessToken, nil
-		}
-	}
-
 	var tokenResp responses.TokenResponse
 	var err error
-
-	if data, exists := c.tokens[audience]; exists && data.refreshToken != "" {
+	if exists && data.refreshToken != "" {
 		slog.Debug("attempting token refresh", "audience", audience)
 		tokenResp, err = c.FetchTokenWithRefreshToken(data.refreshToken)
 		if err != nil {
@@ -73,7 +71,6 @@ func (c *NadeoAPIClient) RefreshOrFetchToken(audience string) (string, error) {
 		slog.Debug("fetching new token", "audience", audience)
 		tokenResp, err = c.FetchNewToken(audience)
 	}
-
 	if err != nil {
 		slog.Error("failed to obtain token", "audience", audience, "error", err)
 		return "", err
@@ -183,7 +180,6 @@ func (c *NadeoAPIClient) parseTokenExpiration(token string) (time.Time, error) {
 	return time.Unix(claims.Exp, 0), nil
 }
 
-
 func (c *NadeoAPIClient) DoAuthenticatedRequest(req *http.Request, audience string) (*http.Response, error) {
 	token, err := c.GetToken(audience)
 	if err != nil {
@@ -202,33 +198,29 @@ func (c *NadeoAPIClient) DoAuthenticatedRequest(req *http.Request, audience stri
 	return c.client.Do(req)
 }
 
-func (c *NadeoAPIClient) FetchTrackInfo(trackID string) *models.Track {
+func (c *NadeoAPIClient) FetchTrackInfo(trackID string) (*models.Track, error) {
 	req, err := http.NewRequest("GET", "https://prod.trackmania.core.nadeo.online/maps/"+trackID, nil)
 	if err != nil {
-		slog.Error("failed to create track info request", "track_id", trackID, "error", err)
-		return nil
+		return nil, fmt.Errorf("create track info request: %w", err)
 	}
 
 	resp, err := c.DoAuthenticatedRequest(req, constants.NadeoServices)
 	if err != nil {
-		slog.Error("track info request failed", "track_id", trackID, "error", err)
-		return nil
+		return nil, fmt.Errorf("track info request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		slog.Error("track info endpoint returned non-200", "track_id", trackID, "status", resp.StatusCode)
-		return nil
+		return nil, fmt.Errorf("track info request failed with status %d", resp.StatusCode)
 	}
 
 	var track models.Track
 	if err := json.NewDecoder(resp.Body).Decode(&track); err != nil {
-		slog.Error("failed to decode track info response", "track_id", trackID, "error", err)
-		return nil
+		return nil, fmt.Errorf("decode track info: %w", err)
 	}
 
 	track.ID = track.MapID
-	return &track
+	return &track, nil
 }
 
 func (c *NadeoAPIClient) FetchRecordsOfTrack(trackUID string, length int, offset int) ([]models.Record, error) {

@@ -9,13 +9,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// Services holds one instance of each service. Every field is a pointer or an
+// interface, so the struct can be passed around without copying any state.
 type Services struct {
 	MappackService     MappackService
 	PlayerService      PlayerService
 	RecordService      RecordService
 	TracksService      TrackService
-	AchievementService AchievementService
-	AuthService        AuthService
+	AchievementService *AchievementService
+	AuthService        *AuthService
 	PermissionService  PermissionService
 	OverlayService     OverlayService
 	RecordRefresh      RecordRefreshService
@@ -23,13 +25,14 @@ type Services struct {
 	PatreonService     PatreonService
 }
 
-func NewServices(repositories repositories.Repositories, client *clients.NadeoAPIClient, tmClient clients.TrackmaniaAPIClient, patreonClient *clients.PatreonAPIClient, db *gorm.DB) *Services {
+func NewServices(repositories *repositories.Repositories, client *clients.NadeoAPIClient, tmClient *clients.TrackmaniaAPIClient,
+	patreonClient *clients.PatreonAPIClient, db *gorm.DB) *Services {
 	achievementService := NewAchievementService(repositories.AchievementRepository, repositories.TrackRepository)
-	mappackService := NewMappackService(repositories.MappackRepository, repositories.PlayerRepository, tmClient, achievementService)
+	mappackService := NewMappackService(repositories.MappackRepository, repositories.PlayerRepository, achievementService)
 	playerService := NewPlayerService(repositories.PlayerRepository)
 	trackService := NewTrackService(repositories.TrackRepository, client)
 	recordService := NewRecordService(repositories.RecordRepository,
-		repositories.PlayerRepository, repositories.TrackRepository, tmClient, achievementService)
+		repositories.PlayerRepository, repositories.TrackRepository, tmClient, client, achievementService)
 	clientID := os.Getenv("TRACKMANIA_CLIENT_ID")
 	clientSecret := os.Getenv("TRACKMANIA_CLIENT_SECRET")
 	redirectURI := os.Getenv("TRACKMANIA_REDIRECT_URI")
@@ -53,8 +56,8 @@ func NewServices(repositories repositories.Repositories, client *clients.NadeoAP
 		PlayerService:      playerService,
 		RecordService:      recordService,
 		TracksService:      trackService,
-		AchievementService: *achievementService,
-		AuthService:        *authService,
+		AchievementService: achievementService,
+		AuthService:        authService,
 		PermissionService:  permissionService,
 		OverlayService:     overlayService,
 		RecordRefresh:      recordRefreshService,

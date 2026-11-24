@@ -1,126 +1,160 @@
 package services
 
 import (
-	"example/pvm-backend/internal/clients"
+	"errors"
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/repositories"
 	"fmt"
+
+	"gorm.io/gorm"
+)
+
+var (
+	ErrMappackNotFound = errors.New("no such mappack")
+	// ErrForeignMappackItem is returned when a mappack save refers to a time
+	// goal, tier or rank of another mappack.
+	ErrForeignMappackItem = errors.New("refers to an item of another mappack")
 )
 
 type MappackService interface {
 	Create(mappack *models.Mappack) error
-	GetById(id string) (models.Mappack, error)
 	GetAll() ([]models.Mappack, error)
 	GetAllCampaigns() ([]models.Mappack, error)
 	GetAllUnfiltered() ([]models.Mappack, error)
 	CreateMappackTimeGoal(timegoal *models.TimeGoal) error
-	GetAllMappackTimeGoals(mappackId string) ([]models.TimeGoal, error)
-	RemoveTimeGoalFromMappack(id string) (models.TimeGoal, error)
+	GetAllMappackTimeGoals(mappackID string) ([]models.TimeGoal, error)
+	// Update saves the mappack with its time goals, tiers, ranks and tracks,
+	// then recalculates its achievements in the background.
 	Update(mappack *models.Mappack) error
-	UpdateMappackTimeGoals(timegoals *[]models.TimeGoal) error
-	DeleteTimeGoal(id int) error
-	DeleteTier(id int) error
-	DeleteRank(id int) error
-	GetByIdWithAchievements(id string, playerID *string) (*models.Mappack, error)
+	DeleteTimeGoal(mappackID string, id int) error
+	DeleteTier(mappackID string, id int) error
+	DeleteRank(mappackID string, id int) error
+	GetByIdWithAchievements(id string, playerID string) (*models.Mappack, error)
 }
 
 type mappackService struct {
 	mappackRepository  repositories.MappackRepository
 	playerRepository   repositories.PlayerRepository
-	trackmaniaClient   clients.TrackmaniaAPIClient
 	achievementService *AchievementService
 }
 
-func NewMappackService(repo repositories.MappackRepository, playerRepo repositories.PlayerRepository, tmClient clients.TrackmaniaAPIClient, achievementService *AchievementService) MappackService {
+func NewMappackService(repo repositories.MappackRepository, playerRepo repositories.PlayerRepository, achievementService *AchievementService) MappackService {
 	return &mappackService{
 		mappackRepository:  repo,
 		playerRepository:   playerRepo,
-		trackmaniaClient:   tmClient,
 		achievementService: achievementService,
 	}
 }
 
-func (t *mappackService) Create(mappack *models.Mappack) error {
-	return t.mappackRepository.Create(mappack)
+func (s *mappackService) Create(mappack *models.Mappack) error {
+	return s.mappackRepository.Create(mappack)
 }
 
-func (t *mappackService) GetById(id string) (models.Mappack, error) {
-	mappack, err := t.mappackRepository.GetById(id)
+func (s *mappackService) GetAll() ([]models.Mappack, error) {
+	return s.mappackRepository.GetAll()
+}
+
+func (s *mappackService) GetAllCampaigns() ([]models.Mappack, error) {
+	return s.mappackRepository.GetAllByType(models.MappackTypeCampaign)
+}
+
+func (s *mappackService) GetAllUnfiltered() ([]models.Mappack, error) {
+	return s.mappackRepository.GetAllUnfiltered()
+}
+
+func (s *mappackService) CreateMappackTimeGoal(timegoal *models.TimeGoal) error {
+	return s.mappackRepository.CreateMappackTimeGoal(timegoal)
+}
+
+func (s *mappackService) GetAllMappackTimeGoals(mappackID string) ([]models.TimeGoal, error) {
+	return s.mappackRepository.GetAllMappackTimeGoals(mappackID)
+}
+
+func (s *mappackService) Update(mappack *models.Mappack) error {
+	exists, err := s.mappackRepository.Exists(mappack.ID)
 	if err != nil {
-		return models.Mappack{}, err
+		return err
+	}
+	if !exists {
+		return ErrMappackNotFound
+	}
+	if err := s.checkOwnership(mappack); err != nil {
+		return err
 	}
 
-	nonFoundPlayers := make([]string, 0)
-	for _, track := range mappack.MappackTrack {
-		foundPlayer, err := t.playerRepository.GetById(track.Track.Author)
-		if err != nil {
-			fmt.Printf("Player %s not found.\n", track.Track.Author)
-			nonFoundPlayers = append(nonFoundPlayers, track.Track.Author)
-		} else {
-			track.Track.Author = foundPlayer.Name
+	if err := s.mappackRepository.Update(mappack); err != nil {
+		return err
+	}
+
+	// Goal times, tiers and points may all have changed.
+	s.achievementService.RecalculateMappackAchievementsAsync(mappack.ID)
+	return nil
+}
+
+// checkOwnership rejects a save that refers to another mappack's time goals,
+// tiers or ranks. The save writes nested rows by id, so such an id would
+// otherwise move that row into this mappack. New rows have no id yet.
+func (s *mappackService) checkOwnership(mappack *models.Mappack) error {
+	owned, err := s.mappackRepository.GetChildIDs(mappack.ID)
+	if err != nil {
+		return err
+	}
+
+	for _, goal := range mappack.TimeGoals {
+		if goal != nil && goal.ID != 0 && !owned.TimeGoals[goal.ID] {
+			return fmt.Errorf("time goal %d %w", goal.ID, ErrForeignMappackItem)
 		}
 	}
-	// if len(nonFoundPlayers) > 0 {
-	// 	players, err := t.trackmaniaClient.FetchPlayerNames(nonFoundPlayers)
-	// 	if err != nil {
-	// 		return models.Mappack{}, fmt.Errorf("error fetching player names: %w", err)
-	// 	}
-	// 	if len(players) > 0 {
-	// 		err = t.playerRepository.UpdatePlayersDisplayNames(&players)
-	// 		if err != nil {
-	// 			return models.Mappack{}, fmt.Errorf("error creating players: %w", err)
-	// 		}
-	// 		fmt.Printf("Created/updated %d players.\n", len(players))
-	// 	}
-	// }
-
-	return mappack, err
-}
-func (t *mappackService) GetAll() ([]models.Mappack, error) {
-	return t.mappackRepository.GetAll()
-}
-func (t *mappackService) GetAllCampaigns() ([]models.Mappack, error) {
-	return t.mappackRepository.GetAllByType(models.MappackTypeCampaign)
-}
-func (t *mappackService) GetAllUnfiltered() ([]models.Mappack, error) {
-	return t.mappackRepository.GetAllUnfiltered()
-}
-func (t *mappackService) CreateMappackTimeGoal(timegoal *models.TimeGoal) error {
-	return t.mappackRepository.CreateMappackTimeGoal(timegoal)
-}
-func (t *mappackService) GetAllMappackTimeGoals(mappackId string) ([]models.TimeGoal, error) {
-	return t.mappackRepository.GetAllMappackTimeGoals(mappackId)
-}
-func (t *mappackService) RemoveTimeGoalFromMappack(id string) (models.TimeGoal, error) {
-	return t.mappackRepository.RemoveTimeGoalFromMappack(id)
-}
-func (t *mappackService) Update(mappack *models.Mappack) error {
-	return t.mappackRepository.Update(mappack)
-}
-func (t *mappackService) UpdateMappackTimeGoals(timegoals *[]models.TimeGoal) error {
-	return t.mappackRepository.UpdateMappackTimeGoals(timegoals)
-}
-func (s *mappackService) DeleteTimeGoal(id int) error {
-	return s.mappackRepository.DeleteTimeGoal(id)
+	for _, tier := range mappack.MappackTier {
+		if tier.ID != 0 && !owned.Tiers[tier.ID] {
+			return fmt.Errorf("tier %d %w", tier.ID, ErrForeignMappackItem)
+		}
+	}
+	for _, rank := range mappack.MappackRank {
+		if rank.ID != 0 && !owned.Ranks[rank.ID] {
+			return fmt.Errorf("rank %d %w", rank.ID, ErrForeignMappackItem)
+		}
+	}
+	for _, track := range mappack.MappackTrack {
+		if track == nil {
+			continue
+		}
+		if track.TierID != nil && *track.TierID != 0 && !owned.Tiers[*track.TierID] {
+			return fmt.Errorf("tier %d %w", *track.TierID, ErrForeignMappackItem)
+		}
+		for _, goalTime := range track.TimeGoalMappackTrack {
+			if goalTime.TimegoalID != 0 && !owned.TimeGoals[goalTime.TimegoalID] {
+				return fmt.Errorf("time goal %d %w", goalTime.TimegoalID, ErrForeignMappackItem)
+			}
+		}
+	}
+	return nil
 }
 
-func (s *mappackService) DeleteTier(id int) error {
-	return s.mappackRepository.DeleteTier(id)
+func (s *mappackService) DeleteTimeGoal(mappackID string, id int) error {
+	return s.mappackRepository.DeleteTimeGoal(mappackID, id)
 }
 
-func (s *mappackService) DeleteRank(id int) error {
-	return s.mappackRepository.DeleteRank(id)
+func (s *mappackService) DeleteTier(mappackID string, id int) error {
+	return s.mappackRepository.DeleteTier(mappackID, id)
 }
 
-func (s *mappackService) GetByIdWithAchievements(id string, playerID *string) (*models.Mappack, error) {
+func (s *mappackService) DeleteRank(mappackID string, id int) error {
+	return s.mappackRepository.DeleteRank(mappackID, id)
+}
+
+func (s *mappackService) GetByIdWithAchievements(id string, playerID string) (*models.Mappack, error) {
 	mappack, err := s.mappackRepository.GetByIdAll(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrMappackNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	var playerTotalPoints int
-	if playerID != nil && *playerID != "" {
-		entry, err := s.achievementService.GetPlayerLeaderboardEntry(*playerID, id)
+	if playerID != "" {
+		entry, err := s.achievementService.GetPlayerLeaderboardEntry(playerID, id)
 		if err == nil && entry != nil {
 			playerTotalPoints = entry.TotalPoints
 		}
@@ -163,8 +197,8 @@ func (s *mappackService) GetByIdWithAchievements(id string, playerID *string) (*
 		}
 	}
 
-	if playerID != nil && *playerID != "" {
-		achievements, err := s.achievementService.GetPlayerAchievements(*playerID, id)
+	if playerID != "" {
+		achievements, err := s.achievementService.GetPlayerAchievements(playerID, id)
 		if err == nil && len(achievements) > 0 {
 			achievementMap := make(map[string]map[int]*models.PlayerTimeGoalAchievement)
 			for _, ach := range achievements {
@@ -198,7 +232,7 @@ func (s *mappackService) GetByIdWithAchievements(id string, playerID *string) (*
 				}
 			}
 			if len(trackIDsWithPB) > 0 {
-				posMap, err := s.achievementService.GetPlayerTrackPositions(*playerID, trackIDsWithPB)
+				posMap, err := s.achievementService.GetPlayerTrackPositions(playerID, trackIDsWithPB)
 				if err == nil {
 					for i := range mappack.MappackTrack {
 						if pos, ok := posMap[mappack.MappackTrack[i].TrackID]; ok {
