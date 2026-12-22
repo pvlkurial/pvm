@@ -5,13 +5,20 @@ import (
 	"example/pvm-backend/internal/services"
 )
 
-type workers struct {
-	NadeoWorker NadeoWorker
+type Workers struct {
+	nadeo       NadeoWorker
+	playerNames *playerNameWorker
 }
 
-func NewWorkers(services *services.Services, nadeoClient *clients.NadeoAPIClient) *workers {
-	nadeoWorker := NewNadeoWorker(services.RecordService, services.TracksService, nadeoClient)
-	return &workers{
-		NadeoWorker: nadeoWorker,
+func NewWorkers(services *services.Services, nadeoClient *clients.NadeoAPIClient) *Workers {
+	return &Workers{
+		nadeo:       NewNadeoWorker(services.RecordService, services.TracksService, nadeoClient),
+		playerNames: &playerNameWorker{players: services.PlayerService},
 	}
+}
+
+// Start starts every background worker.
+func (w *Workers) Start() {
+	w.nadeo.Start()
+	w.playerNames.Start()
 }

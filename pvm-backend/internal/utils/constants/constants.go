@@ -10,6 +10,8 @@ const (
 	RecordsPerRequest              = 100
 	MaxRecordsPerTrack             = 10000 // Nadeo serves no records past this
 	FetchIntervalDelayInSeconds    = 10
+	NameRefreshIntervalInSeconds   = 60
+	NameRefreshMinAgeInHours       = 24
 	NadeoOAuthTokenURL             = "https://api.trackmania.com/api/access_token"
 	NadeoAPIBaseURL                = "https://api.trackmania.com/api"
 	MaxPlayerNamesPerRequest       = 50 // Trackmania rejects larger requests

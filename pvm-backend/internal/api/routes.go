@@ -18,12 +18,12 @@ type Routes struct {
 	*gin.Engine
 	DB *gorm.DB
 
-	nadeoWorker workers.NadeoWorker
+	workers *workers.Workers
 }
 
 // StartWorkers starts the background workers. Call it after InitRoutes.
 func (r *Routes) StartWorkers() {
-	r.nadeoWorker.Start()
+	r.workers.Start()
 }
 
 // InitRoutes wires the application together and registers every route. It does
@@ -37,7 +37,7 @@ func (r *Routes) InitRoutes() {
 	services := services.NewServices(repositories, nadeoClient, trackmaniaClient, patreonClient, r.DB)
 	controllers := controllers.NewControllers(services, tmxClient)
 
-	r.nadeoWorker = workers.NewWorkers(services, nadeoClient).NadeoWorker
+	r.workers = workers.NewWorkers(services, nadeoClient)
 
 	// Sessions travel in the Authorization header, never in cookies, so the API
 	// can be open to any origin without allowing credentials.

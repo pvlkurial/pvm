@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -119,6 +120,13 @@ func (s *AuthService) CreateOrUpdateUser(tmUser *TrackmaniaUser) (*models.User, 
 		}
 	} else {
 		return nil, err
+	}
+
+	// Leaderboards show the player's name, which is stored separately. Someone
+	// without records is not a player yet, and this then changes nothing.
+	err = s.db.Model(&models.Player{}).Where("id = ?", user.ID).Update("name", user.Name).Error
+	if err != nil {
+		slog.Error("failed to update player name at login", "player_id", user.ID, "error", err)
 	}
 
 	return &user, nil

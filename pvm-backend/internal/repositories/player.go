@@ -3,6 +3,7 @@ package repositories
 import (
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/models/dtos"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -11,7 +12,12 @@ import (
 type PlayerRepository interface {
 	GetAll() ([]models.Player, error)
 	GetById(id string) (models.Player, error)
+	// UpdatePlayersDisplayNames creates the players or updates their names, and
+	// marks the names as just checked.
 	UpdatePlayersDisplayNames(players *[]models.Player) error
+	// ClaimStaleNames returns up to limit players whose name was last checked
+	// before the given time, longest ago first, and marks them as checked now.
+	ClaimStaleNames(before time.Time, limit int) ([]string, error)
 	SearchPlayersInMappack(mappackID, query string, limit int) ([]dtos.PlayerSearchResult, error)
 	GetByIds(ids []string) ([]models.Player, error)
 }
@@ -37,10 +43,29 @@ func (t *playerRepository) GetById(id string) (models.Player, error) {
 }
 
 func (t *playerRepository) UpdatePlayersDisplayNames(players *[]models.Player) error {
+	now := time.Now()
+	for i := range *players {
+		(*players)[i].NameCheckedAt = &now
+	}
 	return t.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"name"}),
+		DoUpdates: clause.AssignmentColumns([]string{"name", "name_checked_at"}),
 	}).Create(players).Error
+}
+
+func (r *playerRepository) ClaimStaleNames(before time.Time, limit int) ([]string, error) {
+	var ids []string
+	err := r.db.Raw(`
+    UPDATE players SET name_checked_at = ?
+    WHERE id IN (
+      SELECT id FROM players
+      WHERE name_checked_at IS NULL OR name_checked_at < ?
+      ORDER BY name_checked_at ASC NULLS FIRST
+      LIMIT ?
+    )
+    RETURNING id
+  `, time.Now(), before, limit).Scan(&ids).Error
+	return ids, err
 }
 
 func (r *playerRepository) SearchPlayersInMappack(mappackID, query string, limit int) ([]dtos.PlayerSearchResult, error) {

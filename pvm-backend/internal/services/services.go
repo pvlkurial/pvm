@@ -29,7 +29,7 @@ func NewServices(repositories *repositories.Repositories, client *clients.NadeoA
 	patreonClient *clients.PatreonAPIClient, db *gorm.DB) *Services {
 	achievementService := NewAchievementService(repositories.AchievementRepository, repositories.TrackRepository)
 	mappackService := NewMappackService(repositories.MappackRepository, repositories.PlayerRepository, achievementService)
-	playerService := NewPlayerService(repositories.PlayerRepository)
+	playerService := NewPlayerService(repositories.PlayerRepository, tmClient)
 	trackService := NewTrackService(repositories.TrackRepository, client)
 	recordService := NewRecordService(repositories.RecordRepository,
 		repositories.PlayerRepository, repositories.TrackRepository, tmClient, client, achievementService)
