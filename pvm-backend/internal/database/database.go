@@ -29,18 +29,20 @@ func ConnectDatabase() *gorm.DB {
 // MigrateDatabase brings the schema up to date. A failed migration stops the
 // server: running against a half-migrated schema fails later in confusing ways.
 func MigrateDatabase(db *gorm.DB) {
+	// Tables that others reference come first, or their foreign keys cannot be
+	// created on an empty database.
 	err := db.AutoMigrate(
 		&models.User{},
-		&models.MappackTier{},
-		&models.MappackRank{},
 		&models.MapStyle{},
 		&models.Player{},
-		&models.Mappack{},
 		&models.Track{},
-		&models.Record{},
-		&models.MappackTrack{},
+		&models.Mappack{},
+		&models.MappackTier{},
+		&models.MappackRank{},
 		&models.TimeGoal{},
+		&models.MappackTrack{},
 		&models.TimeGoalMappackTrack{},
+		&models.Record{},
 		&models.PlayerTimeGoalAchievement{},
 		&models.MappackLeaderboardEntry{},
 		&models.MappackPermission{},
