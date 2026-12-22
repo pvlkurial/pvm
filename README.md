@@ -13,7 +13,7 @@ All app updates are available on [Patreon](https://www.patreon.com/cw/PVMWebsite
 - **Tiered Maps** - Maps organized by difficulty with custom tier systems
 - **Achievement Tracking** - Track your progress and accomplishments across all maps
 - **Trackmania OAuth** - Secure authentication with your Trackmania account
-- **Automatic Stats** - Live integration with Trackmania's official API (Updates every 12 hours)
+- **Automatic Stats** - Live integration with Trackmania's official API (Updated continuously)
 - **Customizable Ranks** - Ranks based on points gained in each mappack
 
 ## 🚀 Technologies

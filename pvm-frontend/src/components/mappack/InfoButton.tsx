@@ -17,8 +17,8 @@ export function InfoButton() {
       <PopoverContent className="text-center">
         <h2 className="font-display text-2xl">Information</h2>
         <div className="mt-2 space-y-1 text-small text-muted-foreground">
-          <p>Records are updated every 12 hours and</p>
-          <p>only top 1000 records are fetched.</p>
+          <p>Records are updated continuously, up to</p>
+          <p>the top 10,000 on each track.</p>
         </div>
         <hr className="my-4 border-border-subtle" />
         <h2 className="font-display text-2xl">Points formula</h2>

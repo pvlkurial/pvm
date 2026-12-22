@@ -21,6 +21,7 @@ func main() {
 
 	routes := api.Routes{Engine: router, DB: db}
 	routes.InitRoutes()
+	routes.StartWorkers()
 
 	if err := router.Run(":8080"); err != nil {
 		slog.Error("server stopped", "error", err)
