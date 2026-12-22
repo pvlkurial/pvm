@@ -6,8 +6,10 @@ import (
 	"example/pvm-backend/internal/models"
 	"example/pvm-backend/internal/models/dtos"
 	"example/pvm-backend/internal/repositories"
+	"example/pvm-backend/internal/utils/constants"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -26,7 +28,9 @@ const newRecordsFetchCount = 5
 type RecordService interface {
 	GetByTrackId(trackID string) ([]models.Record, error)
 	// SaveFetchedRecords stores records for one track, creating any players not
-	// yet known, and updates achievements for each improved time.
+	// yet known, and updates achievements for each improved time. Records whose
+	// player could not be created are left out, and reported as an error after
+	// the rest are saved.
 	SaveFetchedRecords(trackID string, records []models.Record) error
 	// FetchTopRecords pulls the current top records of a track from Nadeo and
 	// saves them. Returns how many were fetched.
@@ -42,9 +46,13 @@ type recordService struct {
 	recordRepository   repositories.RecordRepository
 	playerRepository   repositories.PlayerRepository
 	trackRepository    repositories.TrackRepository
-	trackmaniaClient   *clients.TrackmaniaAPIClient
+	playerNames        playerNameFetcher
 	nadeoClient        *clients.NadeoAPIClient
 	achievementService *AchievementService
+}
+
+type playerNameFetcher interface {
+	FetchPlayerNames(playerIDs []string) ([]models.Player, error)
 }
 
 func NewRecordService(recordRepo repositories.RecordRepository,
@@ -57,7 +65,7 @@ func NewRecordService(recordRepo repositories.RecordRepository,
 		recordRepository:   recordRepo,
 		playerRepository:   playerRepo,
 		trackRepository:    trackRepo,
-		trackmaniaClient:   trackmaniaClient,
+		playerNames:        trackmaniaClient,
 		nadeoClient:        nadeoClient,
 		achievementService: achievementService,
 	}
@@ -95,13 +103,19 @@ func (s *recordService) SaveFetchedRecords(trackID string, records []models.Reco
 	for _, record := range records {
 		playerIDs = append(playerIDs, record.PlayerID)
 	}
-	if err := s.ensurePlayersExist(playerIDs); err != nil {
-		return err
+	known, lookupErr := s.ensurePlayersExist(playerIDs)
+	if known == nil {
+		return lookupErr
 	}
 
 	now := time.Now()
 	improved := make([]models.Record, 0, len(records))
+	skipped := 0
 	for _, record := range records {
+		if !known[record.PlayerID] {
+			skipped++
+			continue
+		}
 		record.TrackID = trackID
 		record.ID = recordID(trackID, record.PlayerID)
 		record.UpdatedAt = now
@@ -124,44 +138,59 @@ func (s *recordService) SaveFetchedRecords(trackID string, records []models.Reco
 	if len(improved) > 0 {
 		s.checkAchievementsForRecords(trackID, improved)
 	}
+	if skipped > 0 {
+		return errors.Join(fmt.Errorf("skipped %d of %d records, whose players have no known name", skipped, len(records)), lookupErr)
+	}
 	return nil
 }
 
 // ensurePlayersExist creates any player not yet in the database, with their
-// display name from Trackmania.
-func (s *recordService) ensurePlayersExist(playerIDs []string) error {
-	known, err := s.playerRepository.GetByIds(playerIDs)
+// display name from Trackmania, and returns which of the players now exist.
+//
+// Names are fetched in batches. One failing does not stop the others: the
+// error is returned along with the players that do exist. Only when the
+// database cannot be read is there no set at all.
+func (s *recordService) ensurePlayersExist(playerIDs []string) (map[string]bool, error) {
+	existing, err := s.playerRepository.GetByIds(playerIDs)
 	if err != nil {
-		return fmt.Errorf("look up players: %w", err)
+		return nil, fmt.Errorf("look up players: %w", err)
 	}
-	knownIDs := make(map[string]bool, len(known))
-	for _, player := range known {
-		knownIDs[player.ID] = true
+	known := make(map[string]bool, len(playerIDs))
+	for _, player := range existing {
+		known[player.ID] = true
 	}
 
 	missing := make([]string, 0)
 	for _, id := range playerIDs {
-		if id != "" && !knownIDs[id] {
-			knownIDs[id] = true // once, even if listed twice
+		if id != "" && !known[id] && !slices.Contains(missing, id) {
 			missing = append(missing, id)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
-	}
 
-	players, err := s.trackmaniaClient.FetchPlayerNames(missing)
-	if err != nil {
-		return fmt.Errorf("fetch player names: %w", err)
+	var errs []error
+	created := 0
+	for batch := range slices.Chunk(missing, constants.MaxPlayerNamesPerRequest) {
+		players, err := s.playerNames.FetchPlayerNames(batch)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("fetch player names: %w", err))
+			continue
+		}
+		if len(players) == 0 {
+			continue
+		}
+		if err := s.playerRepository.UpdatePlayersDisplayNames(&players); err != nil {
+			errs = append(errs, fmt.Errorf("save players: %w", err))
+			continue
+		}
+		for _, player := range players {
+			known[player.ID] = true
+		}
+		created += len(players)
 	}
-	if len(players) == 0 {
-		return nil
+	if created > 0 {
+		slog.Info("players created", "count", created)
 	}
-	if err := s.playerRepository.UpdatePlayersDisplayNames(&players); err != nil {
-		return fmt.Errorf("save players: %w", err)
-	}
-	slog.Info("players created", "count", len(players))
-	return nil
+	return known, errors.Join(errs...)
 }
 
 func (s *recordService) FetchTopRecords(trackID string) (int, error) {

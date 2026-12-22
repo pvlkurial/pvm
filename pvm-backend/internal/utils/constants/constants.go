@@ -12,6 +12,7 @@ const (
 	FetchIntervalDelayInSeconds    = 10
 	NadeoOAuthTokenURL             = "https://api.trackmania.com/api/access_token"
 	NadeoAPIBaseURL                = "https://api.trackmania.com/api"
+	MaxPlayerNamesPerRequest       = 50 // Trackmania rejects larger requests
 	GetMapRecordByAccountURL       = "https://prod.trackmania.core.nadeo.online/v2/mapRecords/"
 	PatreonAuthorizeURL            = "https://www.patreon.com/oauth2/authorize"
 	PatreonTokenURL                = "https://www.patreon.com/api/oauth2/token"

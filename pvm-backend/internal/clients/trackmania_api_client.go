@@ -7,6 +7,7 @@ import (
 	"example/pvm-backend/internal/models/dtos/responses"
 	"example/pvm-backend/internal/utils/constants"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -109,6 +110,8 @@ func (c *TrackmaniaAPIClient) DoAuthenticatedRequest(req *http.Request) (*http.R
 	return c.client.Do(req)
 }
 
+// FetchPlayerNames looks up display names, for at most
+// constants.MaxPlayerNamesPerRequest players at a time.
 func (c *TrackmaniaAPIClient) FetchPlayerNames(playerIds []string) ([]models.Player, error) {
 	if len(playerIds) == 0 {
 		slog.Debug("FetchPlayerNames called with empty player list, skipping")
@@ -135,8 +138,10 @@ func (c *TrackmaniaAPIClient) FetchPlayerNames(playerIds []string) ([]models.Pla
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		slog.Error("player names endpoint returned non-200", "status", resp.StatusCode)
-		return nil, fmt.Errorf("fetch player names failed: status %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
+		slog.Error("player names endpoint returned non-200",
+			"status", resp.StatusCode, "requested", len(playerIds), "response", string(body))
+		return nil, fmt.Errorf("fetch player names failed: status %d for %d players", resp.StatusCode, len(playerIds))
 	}
 
 	var playersResponse map[string]string
