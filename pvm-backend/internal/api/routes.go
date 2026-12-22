@@ -138,6 +138,9 @@ func (r *Routes) InitRoutes() {
 	r.GET("/tracks/:track_id", controllers.TrackController.GetById)
 	r.GET("/tracks/:track_id/records", controllers.RecordController.GetByTrackId)
 
+	// Credited on the homepage.
+	r.GET("/supporters", controllers.PatreonController.ListSupporters)
+
 	r.GET("/players", controllers.PlayerController.GetAll)
 	r.GET("/players/:player_id/profile", controllers.PlayerController.GetProfile)
 	r.GET("/players/:player_id/achievements", controllers.PlayerController.GetRecentAchievements)

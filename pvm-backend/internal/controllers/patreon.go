@@ -108,3 +108,13 @@ func (t *PatreonController) Webhook(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to process webhook"})
 	}
 }
+
+// ListSupporters is public: the homepage credits supporters by name.
+func (t *PatreonController) ListSupporters(c *gin.Context) {
+	supporters, err := t.patreonService.ListSupporters()
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "Failed to load supporters", err)
+		return
+	}
+	c.JSON(http.StatusOK, supporters)
+}

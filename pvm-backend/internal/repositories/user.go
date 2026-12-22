@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"example/pvm-backend/internal/models"
+	"example/pvm-backend/internal/models/dtos"
 
 	"gorm.io/gorm"
 )
@@ -15,6 +16,7 @@ type UserRepository interface {
 	LinkPatreon(userID string, patreonUserID string, isSupporter bool) error
 	UnlinkPatreon(userID string) error
 	SetPatreonSupporter(patreonUserID string, isSupporter bool) error
+	ListSupporters() ([]dtos.Supporter, error)
 }
 
 type userRepository struct {
@@ -101,4 +103,15 @@ func (r *userRepository) UnlinkPatreon(userID string) error {
 func (r *userRepository) SetPatreonSupporter(patreonUserID string, isSupporter bool) error {
 	return r.db.Model(&models.User{}).Where("patreon_user_id = ?", patreonUserID).
 		Update("patreon_supporter", isSupporter).Error
+}
+
+// ListSupporters returns everyone with supporter status, whether from a
+// connected Patreon or granted by a superadmin, by name.
+func (r *userRepository) ListSupporters() ([]dtos.Supporter, error) {
+	supporters := []dtos.Supporter{}
+	err := r.db.Model(&models.User{}).
+		Where("patreon_supporter OR is_supporter").
+		Order("LOWER(name), id").
+		Find(&supporters).Error
+	return supporters, err
 }

@@ -173,6 +173,8 @@ Users can connect their Patreon profile from their own player page; an active pl
 
 The superadmin "Patreon supporter" toggle still works as a manual grant alongside this.
 
+The homepage credits everyone with supporter status, from either source, by their Trackmania name.
+
 ### Nadeo API Credentials
 
 1. Using a dedicated server account

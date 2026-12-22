@@ -1,5 +1,11 @@
 import { authenticatedFetch } from "./api";
 import { authService } from "./authService";
+import { API_BASE } from "@/constants/miscellaneous";
+
+export interface Supporter {
+  id: string;
+  name: string;
+}
 
 async function errorMessage(response: Response, fallback: string): Promise<string> {
   try {
@@ -20,6 +26,15 @@ async function syncCurrentUser(): Promise<void> {
 }
 
 export const patreonService = {
+  /** Everyone who currently supports the site. Public. */
+  async getSupporters(): Promise<Supporter[]> {
+    const response = await fetch(`${API_BASE}/supporters`);
+    if (!response.ok) {
+      throw new Error(await errorMessage(response, "Failed to load supporters"));
+    }
+    return response.json();
+  },
+
   /** The Patreon consent link, carrying a state bound to the signed-in user. */
   async getConnectUrl(): Promise<string> {
     const response = await authenticatedFetch("/auth/patreon/connect");

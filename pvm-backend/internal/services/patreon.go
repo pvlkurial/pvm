@@ -14,6 +14,7 @@ import (
 
 	"example/pvm-backend/internal/clients"
 	"example/pvm-backend/internal/models"
+	"example/pvm-backend/internal/models/dtos"
 	"example/pvm-backend/internal/repositories"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -35,6 +36,7 @@ type PatreonService interface {
 	Connect(user *models.User, code string, state string) (isSupporter bool, err error)
 	Disconnect(user *models.User) error
 	HandleWebhook(event string, signature string, body []byte) error
+	ListSupporters() ([]dtos.Supporter, error)
 }
 
 type patreonService struct {
@@ -229,4 +231,10 @@ func (s *patreonService) HandleWebhook(event string, signature string, body []by
 
 	slog.Info("patreon webhook", "event", event, "patreon_user_id", patron.ID, "supporter", isSupporter)
 	return s.userRepository.SetPatreonSupporter(patron.ID, isSupporter)
+}
+
+// ListSupporters returns the current supporters. It works without Patreon
+// configured, since superadmins can grant the status too.
+func (s *patreonService) ListSupporters() ([]dtos.Supporter, error) {
+	return s.userRepository.ListSupporters()
 }
