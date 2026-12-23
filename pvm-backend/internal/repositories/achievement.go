@@ -205,6 +205,11 @@ func (r *achievementRepository) DeleteMappackAchievements(mappackID string) erro
 	return r.db.Where("mappack_id = ?", mappackID).Delete(&models.PlayerTimeGoalAchievement{}).Error
 }
 
+// GetPlayerTrackPositions returns the player's position on each of the tracks
+// they have a record on. It counts the records ahead of the player's own rather
+// than ranking everyone's, which on a large mappack means sorting 100,000 rows
+// to keep 50. Faster and tied times are counted apart so that the first, by far
+// the larger, can be answered from idx_records_track_time alone.
 func (r *achievementRepository) GetPlayerTrackPositions(playerID string, trackIDs []string) (map[string]int, error) {
 	type result struct {
 		TrackID  string
@@ -212,25 +217,21 @@ func (r *achievementRepository) GetPlayerTrackPositions(playerID string, trackID
 	}
 	var rows []result
 	err := r.db.Raw(`
-    WITH player_bests AS (
-        SELECT DISTINCT ON (track_id, player_id)
-            track_id, player_id, record_time AS best_time, updated_at
-        FROM records
-        WHERE track_id = ANY(?)
-        ORDER BY track_id, player_id, record_time ASC, updated_at ASC
-    ),
-    ranked AS (
-        SELECT track_id, player_id,
-               RANK() OVER (
-                   PARTITION BY track_id
-                   ORDER BY best_time ASC, updated_at ASC
-               ) AS position
-        FROM player_bests
-    )
-    SELECT track_id, position
-    FROM ranked
-    WHERE player_id = ?
-`, pq.Array(trackIDs), playerID).Scan(&rows).Error
+    SELECT
+        mine.track_id,
+        1 + (
+            SELECT COUNT(*) FROM records faster
+            WHERE faster.track_id = mine.track_id
+                AND faster.record_time < mine.record_time
+        ) + (
+            SELECT COUNT(*) FROM records tied
+            WHERE tied.track_id = mine.track_id
+                AND tied.record_time = mine.record_time
+                AND tied.updated_at < mine.updated_at
+        ) AS position
+    FROM records mine
+    WHERE mine.player_id = ? AND mine.track_id = ANY(?)
+`, playerID, pq.Array(trackIDs)).Scan(&rows).Error
 
 	posMap := make(map[string]int, len(rows))
 	for _, r := range rows {

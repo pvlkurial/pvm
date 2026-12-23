@@ -2,12 +2,16 @@ package models
 
 import "time"
 
+// Record is a player's best time on a track. There is one row per player and
+// track, and there are a great many of them, so every lookup needs an index:
+// idx_records_track_time finds and ranks a track's times, and
+// idx_records_player_track finds one player's.
 type Record struct {
 	ID         string    `json:"mapRecordId" gorm:"primaryKey"`
-	RecordTime int       `json:"score" gorm:"column:record_time"`
+	RecordTime int       `json:"score" gorm:"column:record_time;index:idx_records_track_time,priority:2"`
 	UpdatedAt  time.Time `json:"updatedAt" gorm:"column:updated_at"`
-	PlayerID   string    `json:"accountId" gorm:"type:uuid;column:player_id"`
-	TrackID    string    `json:"mapId" gorm:"type:uuid;column:track_id"`
+	PlayerID   string    `json:"accountId" gorm:"type:uuid;column:player_id;index:idx_records_player_track,priority:1"`
+	TrackID    string    `json:"mapId" gorm:"type:uuid;column:track_id;index:idx_records_track_time,priority:1;index:idx_records_player_track,priority:2"`
 	Player     Player    `json:"player" gorm:"foreignKey:PlayerID"`
 	Track      Track     `json:"-" gorm:"foreignKey:TrackID"`
 	ZoneID     string    `json:"zoneId" gorm:"column:zone_id"`
