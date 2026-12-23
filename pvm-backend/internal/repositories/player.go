@@ -68,6 +68,8 @@ func (r *playerRepository) ClaimStaleNames(before time.Time, limit int) ([]strin
 	return ids, err
 }
 
+// SearchPlayersInMappack casts both ids: le.player_id is uuid in some databases
+// (production) and text in others, depending on when the table was created.
 func (r *playerRepository) SearchPlayersInMappack(mappackID, query string, limit int) ([]dtos.PlayerSearchResult, error) {
 	var results []dtos.PlayerSearchResult
 	err := r.db.Raw(`
@@ -78,7 +80,7 @@ func (r *playerRepository) SearchPlayersInMappack(mappackID, query string, limit
         le.total_points,
         RANK() OVER (ORDER BY le.total_points DESC, le.best_achievements_count DESC) as rank
       FROM mappack_leaderboard_entries le
-      JOIN players p ON p.id::text = le.player_id
+      JOIN players p ON p.id::text = le.player_id::text
       WHERE le.mappack_id = ?
     )
     SELECT * FROM ranked
