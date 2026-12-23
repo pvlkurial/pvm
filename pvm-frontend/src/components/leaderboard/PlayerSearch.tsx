@@ -1,9 +1,8 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
-import { LuSearch, LuX } from "react-icons/lu";
 import { mappackService, PlayerSearchResult } from "@/services/mappack.service";
 import { cn } from "@/lib/utils";
-import { Spinner } from "@/components/ui/spinner";
+import { SearchInput } from "@/components/ui/search-input";
 
 const DEBOUNCE_MS = 300;
 const RESULT_LIMIT = 5;
@@ -73,31 +72,13 @@ export function PlayerSearch({
 
   return (
     <div ref={wrapperRef} className={cn("relative", className)}>
-      <label className="flex h-10 cursor-text items-center gap-3 rounded-full border border-border bg-surface-1 px-4 transition-colors hover:border-muted-foreground/40 focus-within:border-foreground">
-        <LuSearch className="size-3.5 shrink-0 text-muted-foreground" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={placeholder}
-          className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none placeholder:text-faint"
-        />
-        <span className="flex w-3.5 shrink-0 items-center justify-center">
-          {isLoading ? (
-            <Spinner className="size-3.5" />
-          ) : (
-            query && (
-              <button
-                type="button"
-                onClick={clear}
-                aria-label="Clear search"
-                className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <LuX className="size-3.5" />
-              </button>
-            )
-          )}
-        </span>
-      </label>
+      <SearchInput
+        value={query}
+        onChange={setQuery}
+        onClear={clear}
+        placeholder={placeholder}
+        isLoading={isLoading}
+      />
 
       {showDropdown && (results.length > 0 || (!isLoading && query)) && (
         <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl">

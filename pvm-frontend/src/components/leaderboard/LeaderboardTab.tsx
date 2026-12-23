@@ -1,12 +1,10 @@
 "use client";
 import { useState, useEffect, useMemo } from "react";
-import { MappackRank, Mappack, LeaderboardEntry } from "@/types/mappack.types";
+import { MappackRank, LeaderboardEntry } from "@/types/mappack.types";
 import { mappackService } from "@/services/mappack.service";
 import { getLeaderboardRank } from "@/utils/mappack.utils";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { PlayerDetailDialog } from "./player-detail/PlayerDetailDialog";
-import { PlayerSearch } from "./PlayerSearch";
 import { LeaderboardPlayerCard } from "./LeaderboardPlayerCard";
 import { LeaderboardRankHeader } from "./LeaderboardRankHeader";
 import { LeaderboardPodium, PodiumPlace } from "./LeaderboardPodium";
@@ -14,12 +12,7 @@ import { LeaderboardPodium, PodiumPlace } from "./LeaderboardPodium";
 interface LeaderboardTabProps {
   mappackId: string;
   mappackRanks: MappackRank[];
-  loggedInMappack?: Mappack;
-}
-
-interface SelectedPlayer {
-  playerId: string;
-  playerName: string;
+  onPlayerSelect: (playerId: string, playerName: string) => void;
 }
 
 const ITEMS_PER_PAGE = 100;
@@ -28,13 +21,12 @@ const PODIUM_SIZE = 3;
 export function LeaderboardTab({
   mappackId,
   mappackRanks,
-  loggedInMappack,
+  onPlayerSelect,
 }: LeaderboardTabProps) {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
-  const [selectedPlayer, setSelectedPlayer] = useState<SelectedPlayer | null>(null);
 
   const fetchPage = async (offset: number) => {
     const append = offset > 0;
@@ -102,9 +94,6 @@ export function LeaderboardTab({
       });
   }, [leaderboard, mappackRanks, podium]);
 
-  const selectPlayer = (playerId: string, playerName: string) =>
-    setSelectedPlayer({ playerId, playerName });
-
   if (loading) {
     return (
       <div className="flex h-64 items-center justify-center">
@@ -123,17 +112,8 @@ export function LeaderboardTab({
 
   return (
     <>
-      <div className="mb-8 flex justify-end">
-        <PlayerSearch
-          mappackId={mappackId}
-          onPlayerSelect={selectPlayer}
-          placeholder="Find a player..."
-          className="w-56"
-        />
-      </div>
-
       {podium.length > 0 && (
-        <LeaderboardPodium places={podium} onSelect={selectPlayer} />
+        <LeaderboardPodium places={podium} onSelect={onPlayerSelect} />
       )}
 
       <div className="flex flex-col gap-10">
@@ -148,7 +128,7 @@ export function LeaderboardTab({
                   entry={entry}
                   rank={rank}
                   position={startPosition + index}
-                  onSelect={selectPlayer}
+                  onSelect={onPlayerSelect}
                 />
               ))}
             </div>
@@ -168,17 +148,6 @@ export function LeaderboardTab({
           </div>
         )}
       </div>
-
-      {selectedPlayer && (
-        <PlayerDetailDialog
-          isOpen
-          onClose={() => setSelectedPlayer(null)}
-          playerId={selectedPlayer.playerId}
-          playerName={selectedPlayer.playerName}
-          mappackId={mappackId}
-          loggedInMappack={loggedInMappack}
-        />
-      )}
     </>
   );
 }

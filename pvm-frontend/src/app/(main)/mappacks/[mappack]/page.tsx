@@ -6,6 +6,7 @@ import { Mappack, MappackTrack } from "@/types/mappack.types";
 import { mappackService } from "@/services/mappack.service";
 import { mappackCache } from "@/services/mappack.cache";
 import { groupTracksByTier, sortTiersByPoints } from "@/utils/mappack.utils";
+import { searchTracks } from "@/utils/track-filter.utils";
 import { useTierScroll } from "@/hooks/useTierScroll";
 import { useScrollPosition } from "@/hooks/useScrollPosition";
 import { useStoredState } from "@/hooks/useStoredState";
@@ -31,6 +32,7 @@ export default function MappackPage({
   const [filteredTracks, setFilteredTracks] = useState<MappackTrack[]>(
     cached?.MappackTrack ?? [],
   );
+  const [mapSearch, setMapSearch] = useState("");
   const [selectedTab, setSelectedTab] = useState<MappackTab>("maps");
   const [loading, setLoading] = useState(!cached);
   const [tierSortOrder, setTierSortOrder] = useStoredState<SortOrder>(
@@ -78,8 +80,8 @@ export default function MappackPage({
   };
 
   const tracksByTier = useMemo(
-    () => groupTracksByTier(filteredTracks),
-    [filteredTracks],
+    () => groupTracksByTier(searchTracks(filteredTracks, mapSearch)),
+    [filteredTracks, mapSearch],
   );
   const sortedTiers = sortTiersByPoints(tracksByTier, tierSortOrder);
   const { isRestored } = useScrollPosition(pathName, !loading);
@@ -112,6 +114,8 @@ export default function MappackPage({
         sortedTiers={sortedTiers}
         tracksByTier={tracksByTier}
         onFilterChange={setFilteredTracks}
+        mapSearch={mapSearch}
+        onMapSearchChange={setMapSearch}
         tierSortOrder={tierSortOrder}
         onTierSortOrderChange={setTierSortOrder}
         selectedTab={selectedTab}

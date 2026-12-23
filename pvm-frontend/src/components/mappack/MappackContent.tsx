@@ -4,10 +4,13 @@ import { Mappack, MappackTrack } from "@/types/mappack.types";
 import { TracksByTier } from "@/utils/mappack.utils";
 import { calculateCompletionStats } from "@/utils/player.utils";
 import { useStoredState } from "@/hooks/useStoredState";
+import { SearchInput } from "@/components/ui/search-input";
 import { SwitchField } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CompletionBar } from "@/components/common/CompletionBar";
 import { LeaderboardTab } from "@/components/leaderboard/LeaderboardTab";
+import { PlayerSearch } from "@/components/leaderboard/PlayerSearch";
+import { PlayerDetailDialog } from "@/components/leaderboard/player-detail/PlayerDetailDialog";
 import { TrackFilter } from "./TrackFilter";
 import { TierSortButton, SortOrder } from "./TierSortButton";
 import { InfoButton } from "./InfoButton";
@@ -15,11 +18,18 @@ import { TierSection } from "./TierSection";
 
 export type MappackTab = "maps" | "leaderboard";
 
+interface SelectedPlayer {
+  playerId: string;
+  playerName: string;
+}
+
 interface MappackContentProps {
   mappack: Mappack;
   sortedTiers: string[];
   tracksByTier: TracksByTier;
   onFilterChange: (tracks: MappackTrack[]) => void;
+  mapSearch: string;
+  onMapSearchChange: (query: string) => void;
   tierSortOrder: SortOrder;
   onTierSortOrderChange: (order: SortOrder) => void;
   selectedTab: MappackTab;
@@ -33,6 +43,8 @@ export function MappackContent({
   sortedTiers,
   tracksByTier,
   onFilterChange,
+  mapSearch,
+  onMapSearchChange,
   tierSortOrder,
   onTierSortOrderChange,
   selectedTab,
@@ -45,6 +57,10 @@ export function MappackContent({
     true,
     (raw) => raw === "true",
   );
+  const [selectedPlayer, setSelectedPlayer] = useState<SelectedPlayer | null>(null);
+  const selectPlayer = (playerId: string, playerName: string) =>
+    setSelectedPlayer({ playerId, playerName });
+
   // Both panels stay mounted once shown and are just hidden when inactive, so
   // switching tabs keeps what they loaded: the leaderboard its players, the
   // maps tab its thumbnails (Nadeo serves those no-cache, so a remount would
@@ -76,14 +92,34 @@ export function MappackContent({
         value={selectedTab}
         onValueChange={(tab) => onTabChange(tab as MappackTab)}
       >
-        <TabsList className="mb-6">
-          <TabsTrigger value="maps" className="h-9 px-5">
-            Maps
-          </TabsTrigger>
-          <TabsTrigger value="leaderboard" className="h-9 px-5">
-            Leaderboard
-          </TabsTrigger>
-        </TabsList>
+        <div className="mb-6 flex flex-wrap items-center gap-3">
+          <TabsList>
+            <TabsTrigger value="maps" className="h-9 px-5">
+              Maps
+            </TabsTrigger>
+            <TabsTrigger value="leaderboard" className="h-9 px-5">
+              Leaderboard
+            </TabsTrigger>
+          </TabsList>
+
+          {/* The search follows the tab: it filters maps, or looks up a player. */}
+          <div className="w-56">
+            {selectedTab === "maps" ? (
+              <SearchInput
+                value={mapSearch}
+                onChange={onMapSearchChange}
+                onClear={() => onMapSearchChange("")}
+                placeholder="Find a map..."
+              />
+            ) : (
+              <PlayerSearch
+                mappackId={mappack.id}
+                onPlayerSelect={selectPlayer}
+                placeholder="Find a player..."
+              />
+            )}
+          </div>
+        </div>
 
         <TabsContent value="maps" forceMount className="data-[state=inactive]:hidden">
           {playerId && (
@@ -105,6 +141,11 @@ export function MappackContent({
                 }}
               />
             ))}
+            {mapSearch.trim() && sortedTiers.length === 0 && (
+              <p className="py-16 text-center font-display text-title text-faint">
+                No maps found
+              </p>
+            )}
           </div>
         </TabsContent>
 
@@ -117,11 +158,22 @@ export function MappackContent({
             <LeaderboardTab
               mappackId={mappack.id}
               mappackRanks={mappack.mappackRanks}
-              loggedInMappack={playerId ? mappack : undefined}
+              onPlayerSelect={selectPlayer}
             />
           )}
         </TabsContent>
       </Tabs>
+
+      {selectedPlayer && (
+        <PlayerDetailDialog
+          isOpen
+          onClose={() => setSelectedPlayer(null)}
+          playerId={selectedPlayer.playerId}
+          playerName={selectedPlayer.playerName}
+          mappackId={mappack.id}
+          loggedInMappack={playerId ? mappack : undefined}
+        />
+      )}
     </div>
   );
 }
